@@ -12,11 +12,20 @@ let
       basePkg.override { inherit (cfg) cudaArchitectures; }
     else
       basePkg;
-  usingNvidia = lib.elem "nvidia" config.services.xserver.videoDrivers;
-  # When capSysAdmin = true, point security.wrappers at the real ELF binary (.sunshine-wrapped),
+  usingNvidia = lib.elem "nvidia" (config.services.xserver.videoDrivers or [ ]);
+  hasPipeWire = config.services.pipewire.enable or false;
+  hasPipeWirePulse = hasPipeWire && (config.services.pipewire.pulse.enable or false);
+  hasPulseAudio = config.services.pulseaudio.enable or false;
+  needsWrapper = cfg.capSysAdmin || cfg.enableVirtualDisplay;
+  wrapperCaps =
+    if cfg.enableVirtualDisplay then
+      "cap_sys_admin,cap_dac_read_search,cap_dac_override,cap_sys_ptrace+p"
+    else
+      "cap_sys_admin+p";
+  # When capabilities are needed, point security.wrappers at the real ELF binary (.sunshine-wrapped),
   # because Linux ignores file capabilities on `#!` shell scripts created by wrapProgram.
   sunshineBin =
-    if cfg.capSysAdmin then
+    if needsWrapper then
       "${config.security.wrapperDir}/foundation-sunshine"
     else
       lib.getExe pkg;
@@ -89,6 +98,17 @@ in
       '';
     };
 
+    enableVirtualDisplay = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = ''
+        Grant the additional Linux capabilities required by Foundation Sunshine's native
+        virtual display (VDD) backend (`cap_dac_read_search`, `cap_dac_override`, `cap_sys_ptrace`
+        alongside `cap_sys_admin`), allowing dynamic EDID injection onto an unused GPU connector
+        to match client (phone/tablet) resolutions and refresh rates.
+      '';
+    };
+
     openFirewall = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -129,8 +149,14 @@ in
         "services.foundation-sunshine: `services.avahi.enable` is false; Moonlight LAN auto-discovery will not work."
       ++ lib.optional (usingNvidia && !(pkg.cudaSupport or false))
         "services.foundation-sunshine: NVIDIA driver detected but package lacks `cudaSupport`; NVENC will be unavailable."
-      ++ lib.optional (!config.services.pipewire.enable)
-        "services.foundation-sunshine: `services.pipewire.enable` is false; PipeWire audio capture and virtual microphone may be degraded.";
+      ++ lib.optional (cfg.cudaArchitectures != null && !(basePkg.cudaSupport or false))
+        "services.foundation-sunshine: `cudaArchitectures` is set but `package` was built without `cudaSupport`; the setting has no effect."
+      ++ lib.optional (!hasPipeWire && !hasPulseAudio)
+        "services.foundation-sunshine: neither `services.pipewire.enable` nor `services.pulseaudio.enable` is enabled; audio streaming and virtual microphone will be unavailable."
+      ++ lib.optional (hasPipeWire && !hasPipeWirePulse && !hasPulseAudio)
+        "services.foundation-sunshine: `services.pipewire.pulse.enable` is false; Foundation Sunshine uses libpulse for audio capture and virtual microphone. Enable `services.pipewire.pulse.enable = true`."
+      ++ lib.optional (cfg.users == [ ])
+        "services.foundation-sunshine: `users` is empty; ensure your desktop user belongs to `uinput`, `input`, `video`, and `render` groups for virtual input and KMS capture.";
 
     environment.systemPackages = [ pkg ] ++ lib.optional cfg.enableWebUILauncher cfg.webUILauncherPackage;
 
@@ -160,10 +186,10 @@ in
       ];
     });
 
-    security.wrappers.foundation-sunshine = lib.mkIf cfg.capSysAdmin {
+    security.wrappers.foundation-sunshine = lib.mkIf needsWrapper {
       owner = "root";
       group = "root";
-      capabilities = "cap_sys_admin+p";
+      capabilities = wrapperCaps;
       source = "${pkg}/bin/.sunshine-wrapped";
     };
 
@@ -194,6 +220,7 @@ in
       after = [
         "graphical-session.target"
         "pipewire.service"
+        "pipewire-pulse.service"
       ];
       serviceConfig = {
         ExecStart = sunshineBin;

@@ -1,5 +1,5 @@
 diff --git a/src_assets/common/assets/web/configs/tabs/Display.vue b/src_assets/common/assets/web/configs/tabs/Display.vue
-index 360b798..3fc82be 100644
+index 360b798..c5674c4 100644
 --- a/src_assets/common/assets/web/configs/tabs/Display.vue
 +++ b/src_assets/common/assets/web/configs/tabs/Display.vue
 @@ -2,6 +2,7 @@
@@ -10,7 +10,7 @@ index 360b798..3fc82be 100644
  import CfgSub from '../../components/cfg/CfgSub.vue'
  import DisplayOutput from './display/DisplayOutput.vue'
  import DisplayModes from './display/DisplayModes.vue'
-@@ -28,20 +29,29 @@ useApplyNow()
+@@ -28,20 +29,26 @@ useApplyNow()
      <DisplayModes :config="config" :resolutions="resolutions" :fps="fps" />
    </CfgSub>
  
@@ -37,12 +37,8 @@ index 360b798..3fc82be 100644
    </CfgSub>
  
 -  <CfgSub v-if="platform === 'windows'" id="virtual" :title="$t('shell.virtual_display')">
--    <DisplayVirtual :config="config" :platform="platform" />
 +  <CfgSub id="virtual" :title="$t('shell.virtual_display')">
-+    <DisplayVirtual v-if="platform === 'windows'" :config="config" :platform="platform" />
-+    <MBanner v-else tone="info" icon="info">
-+      ZakoDisplay 虚拟显示器驱动仅支持 Windows；Umbriel / Wayland 虚拟输出将在后续阶段通过合成器原生接口适配。
-+    </MBanner>
+     <DisplayVirtual :config="config" :platform="platform" />
    </CfgSub>
  
    <CfgSub id="advanced" :title="$t('shell.display_advanced')">

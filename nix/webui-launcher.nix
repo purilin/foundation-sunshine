@@ -57,7 +57,6 @@ stdenvNoCC.mkDerivation {
       i=0
       while [ "$i" -lt 40 ]; do
         if (exec 3<>/dev/tcp/127.0.0.1/"$port") 2>/dev/null; then
-          exec 3>&-
           break
         fi
         sleep 0.2
@@ -82,7 +81,7 @@ stdenvNoCC.mkDerivation {
     do
       [ -n "$candidate" ] || continue
       if browser_bin="$(command -v "$candidate" 2>/dev/null)"; then
-        exec "$browser_bin" "--app=$URL" "--class=foundation-sunshine-webui" "$@"
+        exec "$browser_bin" "--app=$URL" "--class=foundation-sunshine-webui" "--ozone-platform-hint=auto" "$@"
       fi
     done
 

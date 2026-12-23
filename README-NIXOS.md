@@ -4,17 +4,18 @@
 
 ## 已包含的修复与特性
 
-1. **纯净 Flake 接入（零 `?submodules=1`、零手工 `npmDepsHash`）**：
-   - 将 Linux 构建所需的 10 个子模块固定为 `flake.nix` 的 `inputs` 并在 `postUnpack` 注入，消费者直接写 `github:purilin/foundation-sunshine/nixos-wayland` 即可。
+1. **纯净 Flake 接入与精细构建缓存**：
+   - 将 Linux 构建所需的 10 个子模块固定为 `flake.nix` 的 `inputs` 并在 `postUnpack` 注入，消费者直接写 `github:purilin/foundation-sunshine/nixos-wayland` 即可（无需 `?submodules=1`）。
    - `nix/ui.nix` 使用 `pkgs.importNpmLock` + `importNpmLock.buildNodeModules` 直接从补齐 `resolved`/`integrity` 的 `nix/ui-package-lock.json` 解析前端依赖，**无需手工算 Hash**。
+   - `flake.nix` 使用 `lib.fileset` 隔离 C++ 与文档/模块/启动器源码，修改 `nix/module.nix`、`nix/webui-launcher.nix` 或文档不会触发 C++/CUDA 重编。
 2. **轻量 Chrome 独立窗口 WebUI 启动器 (`nix/webui-launcher.nix`)**：
    - 默认随模块安装（`enableWebUILauncher = true`），提供 **Foundation Sunshine 控制台** `.desktop` 入口与图标，零 GTK/Python 额外闭包。
-   - 点击自动确保 `foundation-sunshine.service` 已启动，并以 Chrome `--app=https://localhost:47990` 独立应用窗口打开（复用日常 Chrome Profile 的 Cookie 与 Foundation Sunshine 内置 30 天 Remember-Me 会话，勾一次「记住我」即可长期免登录）。
+   - 点击自动确保 `foundation-sunshine.service` 已启动并等待端口就绪，再以 Chrome `--app=https://localhost:47990 --ozone-platform-hint=auto` 独立窗口打开（原生 Wayland 渲染，复用日常 Chrome Profile Cookie 与内置 30 天 Remember-Me 会话，勾一次「记住我」即可长期免登录）。
    - 右键应用图标支持一键「重启 Sunshine 服务」或「在默认浏览器中打开」。
-3. **WebUI 不可用状态占位（零无效轮询）**：`nix/patches/webui-linux-unavailable.patch`
-   - 在 `WebShell.vue` 中向 Linux 侧边栏开放「HDR」「基地虚拟显示器」入口。
-   - 在 `Display.vue` 中改用 `v-if="platform === 'windows'"` + `v-else` 静态占位横幅，避免挂载 Windows 组件触发 `/api/vdd/status` 与 `/api/vulkan-hdr-bridge` 报错。
-   - 在 `DisplayAdvanced.vue` 中屏蔽 Linux 下无意义的 `MatLiveSettings`（每 3s 轮询 `/api/mat/status`）与 `NvidiaVsyncCard` 监听器。
+3. **WebUI Linux 适配与占位 (`nix/patches/webui-linux-unavailable.patch`)**：
+   - 向 Linux 开放 **基地虚拟显示器 (`DisplayVirtual`)** 真实控制面板（由上游 Linux 原生 `vdd_utils` + `debugfs` `edid_override` 驱动，支持自动对齐手机/平板分辨率与刷新率）。
+   - 在 `Display.vue` 中对 Windows 专属的 `DisplayHdr` 与 `DisplayQuality`（RTX HDR / DLSS NR）保留静态占位横幅，避免触发 Windows 接口报错。
+   - 在 `DisplayAdvanced.vue` 中屏蔽 Linux 下无意义的 `MatLiveSettings`（每 3s 轮询 `/api/mat/status`）与 `NvidiaVsyncCard`。
 4. **NixOS + NVIDIA C++ 兼容性补丁**：
    - `nix/patches/nvenc-linux-version-check.patch`：修复上游 `nvenc_cuda.cpp` 误把 `NvEncodeAPIGetMaxSupportedVersion()` 返回的 `(major<<4)|minor` 当作 `NVENCAPI_VERSION` 比较导致 Linux NVENC 必败并退回花屏 `av1_vulkan` 的严重 Bug。
    - `nix/patches/linux-path-lookup.patch`：修复 `wlr_randr.cpp` 与 `compositor_output.cpp` 硬编码 `/usr/bin` 导致 NixOS 上永远检测不到合成器工具的问题。
@@ -22,8 +23,8 @@
 5. **NixOS + Umbriel + NVIDIA 模块 (`nix/module.nix`)**：
    - 通过 `overlays.default` 复用宿主 `nixpkgs`，避免双份闭包。
    - 使用 `autoAddDriverRunpath` 将 `/run/opengl-driver/lib` 写入 ELF `DT_RUNPATH`（兼容 `AT_SECURE=1` 且不污染子进程 `LD_LIBRARY_PATH`）。
-   - `capSysAdmin` 默认为 `true`（Umbriel 未暴露 `wlr-export-dmabuf`，需要 KMS 抓屏；wrapper 自动指向真实 ELF `.sunshine-wrapped`，同时在 systemd `path` 中暴露 `wlr-randr` 与 `xdg-utils`）。
-   - 自动启用 `services.avahi`（Moonlight mDNS 发现）、`hardware.uinput.enable` 与 `uhid` 规则，并检查 `services.sunshine` 端口冲突。
+   - 默认开启 `capSysAdmin = true` 与 `enableVirtualDisplay = true`，通过 `security.wrappers` 向真实 ELF（`.sunshine-wrapped`）授予 `cap_sys_admin,cap_dac_read_search,cap_dac_override,cap_sys_ptrace+p`，同时支持 Umbriel KMS 抓屏与 Linux 原生虚拟显示器（VDD）；systemd `path` 暴露 `wlr-randr` 与 `xdg-utils`，并等待 `pipewire-pulse.service` 启动。
+   - 自动启用 `services.avahi`（Moonlight mDNS 发现）、`hardware.uinput.enable` 与 `uhid` 规则，并在 `services.sunshine` 端口冲突或缺少 `services.pipewire.pulse.enable` 时发出提醒。
 
 ## 直接试构建
 
@@ -51,15 +52,26 @@ inputs = {
 
   services.foundation-sunshine = {
     enable = true;
-    enableWebUILauncher = true; # 默认 true，安装 Chrome 独立窗口 .desktop 入口
+    enableWebUILauncher = true;  # 默认 true，安装 Chrome 独立窗口 .desktop 入口
     autoStart = true;
-    capSysAdmin = true;         # 默认 true，Umbriel 走 KMS 抓屏必需
+    capSysAdmin = true;          # 默认 true，Umbriel 走 KMS 抓屏必需
+    enableVirtualDisplay = true; # 默认 true，授予 Linux 原生 VDD 所需内核权限
     # cudaArchitectures = [ "89" ]; # 可选：填本机显卡 SM 架构（30系=86 / 40系=89 / 50系=120）大幅缩短编译时间
     openFirewall = true;
-    openWebUI = false;          # 默认仅本机访问 https://localhost:47990
+    openWebUI = false;           # 默认仅本机访问 https://localhost:47990
     users = [ "purilin" ];
   };
 }
 ```
 
 > 在应用启动器中搜索 **Foundation Sunshine 控制台** 即可直接以 Chrome 独立窗口打开；首次登录时勾选「记住我」即可持久化会话（服务重启不掉登录）。
+
+## 常见排查与进阶配置
+
+- **Linux 原生虚拟显示器（对齐手机/平板分辨率）**：
+  - 模块默认开启 `enableVirtualDisplay = true`，Sunshine 会自动挑选显卡上一个**未接线的空闲 DP/HDMI 接口**，通过内核 `debugfs` `edid_override` 动态注入客户端请求的分辨率和刷新率并点亮虚拟屏。
+  - 在 WebUI → **显示 → 基地虚拟显示器** 中可查看虚拟屏状态并启用自动创建/保持开启。
+  - 若显卡所有物理接口都已插满，则无空闲接口可供 VDD 使用，可改用 HDMI/DP 欺骗器或留空 `output_name` 串流当前物理显示器。
+- **音频串流与虚拟麦克风**：Linux 音频采集和虚拟麦克风通过 `libpulse` 实现。如果主机使用 PipeWire，请确保 NixOS 配置中已启用 `services.pipewire.pulse.enable = true;`（否则构建时会收到警告），并在 WebUI → **音频** 中确认未关闭串流音频。
+- **AI 密钥安全存储（`org.freedesktop.secrets`）**：如果在日志中看到 `Reading the LLM credential from the keyring: The name is not activatable`，说明当前 Wayland 会话没有运行 Secret Service 守护进程。若需在 WebUI 保存 AI/LLM 凭据，可在 NixOS 中启用 `services.gnome.gnome-keyring.enable = true;`（并按登录管理器配置对应 PAM `enableGnomeKeyring = true` 自动解锁），或启用 KeePassXC 的 Secret Service 集成。
+- **缩短编译时间**：默认构建会同时编译多代 NVIDIA CUDA 架构（SM 75/80/86/89/90）。在模块中设置 `cudaArchitectures = [ "89" ];`（按显卡填单个架构：RTX 30 系 `"86"`、40 系 `"89"`、50 系 `"120"`）可显著缩短首次编译时间。
