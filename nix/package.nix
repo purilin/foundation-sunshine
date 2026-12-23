@@ -61,6 +61,7 @@
   libsecret,
   libwebp,
   coreutils,
+  xdg-utils,
   cudaSupport ? true,
   cudaPackages ? { },
   # Turing -> Blackwell; override via `.override { cudaArchitectures = [ "89" ]; }` if desired.
@@ -152,6 +153,11 @@ stdenv'.mkDerivation (finalAttrs: {
     if [ -f packaging/linux/sunshine.service.in ]; then
       substituteInPlace packaging/linux/sunshine.service.in \
         --replace-warn '/bin/sleep' '${lib.getExe' coreutils "sleep"}'
+    fi
+
+    if [ -f packaging/linux/sunshine.desktop ]; then
+      substituteInPlace packaging/linux/sunshine.desktop \
+        --replace-warn 'Exec=systemctl --user start sunshine' 'Exec=systemctl --user start foundation-sunshine.service'
     fi
   '';
 
@@ -269,6 +275,56 @@ stdenv'.mkDerivation (finalAttrs: {
   '';
 
   buildFlags = [ "sunshine" ];
+
+  postInstall = ''
+    mkdir -p "$out/bin" "$out/share/applications"
+
+    cat > "$out/bin/foundation-sunshine-panel" <<'PANEL_EOF'
+    #!${stdenv'.shell}
+    set -eu
+
+    url="''${SUNSHINE_PANEL_URL:-https://localhost:47990}"
+    port="''${SUNSHINE_PANEL_PORT:-47990}"
+
+    if command -v systemctl >/dev/null 2>&1; then
+      if ! systemctl --user is-active --quiet foundation-sunshine.service; then
+        systemctl --user start foundation-sunshine.service || true
+        for _ in 1 2 3 4 5 6 7 8 9 10; do
+          if (: <"/dev/tcp/127.0.0.1/$port") 2>/dev/null; then
+            break
+          fi
+          ${lib.getExe' coreutils "sleep"} 0.5
+        done
+      fi
+    fi
+
+    for browser in chromium google-chrome-stable google-chrome brave vivaldi microsoft-edge; do
+      if command -v "$browser" >/dev/null 2>&1; then
+        exec "$browser" --app="$url" --class=foundation-sunshine-panel
+      fi
+    done
+
+    exec ${lib.getExe' xdg-utils "xdg-open"} "$url"
+    PANEL_EOF
+    chmod 755 "$out/bin/foundation-sunshine-panel"
+
+    cat > "$out/share/applications/foundation-sunshine-panel.desktop" <<'DESKTOP_EOF'
+    [Desktop Entry]
+    Type=Application
+    Name=Foundation Sunshine Panel
+    Name[zh_CN]=Foundation Sunshine 控制面板
+    GenericName=Game Streaming Control Panel
+    GenericName[zh_CN]=串流控制面板
+    Comment=Open Foundation Sunshine Web Control Panel
+    Comment[zh_CN]=打开 Foundation Sunshine 管理面板
+    Exec=${placeholder "out"}/bin/foundation-sunshine-panel
+    Icon=sunshine
+    Terminal=false
+    Categories=AudioVideo;Network;RemoteAccess;
+    Keywords=sunshine;foundation;moonlight;gamestream;stream;panel;
+    StartupWMClass=foundation-sunshine-panel
+    DESKTOP_EOF
+  '';
 
   dontWrapQtApps = true;
 
