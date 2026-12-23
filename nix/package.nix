@@ -97,6 +97,7 @@ let
 
     __structuredAttrs = true;
     strictDeps = true;
+    dontWrapQtApps = true;
 
     # Stage Linux-required submodules supplied via flake inputs so `github:` consumers
     # never need `?submodules=1` in their flake URL.

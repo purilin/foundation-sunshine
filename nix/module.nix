@@ -169,6 +169,7 @@ in
     # Enable Avahi mDNS publishing by default for Moonlight client discovery.
     services.avahi = {
       enable = lib.mkDefault true;
+      openFirewall = lib.mkDefault cfg.openFirewall;
       settings.publish = {
         disable-publishing = lib.mkDefault false;
         disable-user-service-publishing = lib.mkDefault false;
