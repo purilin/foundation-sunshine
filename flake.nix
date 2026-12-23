@@ -112,7 +112,9 @@
               ./LINUX_PORT_GAPS.md
               ./README.md
               ./README-NIXOS.md
+              ./package.json
               ./package-lock.json
+              ./scripts/vite
             ]
           )
         );

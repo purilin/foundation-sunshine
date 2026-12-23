@@ -4,10 +4,10 @@
 
 ## 已包含的修复与特性
 
-1. **纯净 Flake 接入与精细构建缓存**：
+1. **纯净 Flake 接入与彻底解耦的构建缓存**：
    - 将 Linux 构建所需的 10 个子模块固定为 `flake.nix` 的 `inputs` 并在 `postUnpack` 注入，消费者直接写 `github:purilin/foundation-sunshine/nixos-wayland` 即可（无需 `?submodules=1`）。
    - `nix/ui.nix` 使用 `pkgs.importNpmLock` + `importNpmLock.buildNodeModules` 直接从补齐 `resolved`/`integrity` 的 `nix/ui-package-lock.json` 解析前端依赖，**无需手工算 Hash**。
-   - `flake.nix` 使用 `lib.fileset` 隔离 C++ 与文档/模块/启动器源码，修改 `nix/module.nix`、`nix/webui-launcher.nix` 或文档不会触发 C++/CUDA 重编。
+   - **C++/CUDA 与前端彻底解耦**：`nix/package.nix` 将重型编译拆为 `foundation-sunshine-unwrapped`（零前端依赖），通过 `nix/patches/linux-web-dir-env.patch` 支持 `SUNSHINE_WEB_DIR` 运行时目录，并由轻量 `stdenvNoCC` 包装层拼装前端；配合 `flake.nix` 的 `lib.fileset` 隔离，**后续修改 WebUI 补丁、模块、启动器或文档均不会触发 C++/CUDA 重编**。
 2. **轻量 Chrome 独立窗口 WebUI 启动器 (`nix/webui-launcher.nix`)**：
    - 默认随模块安装（`enableWebUILauncher = true`），提供 **Foundation Sunshine 控制台** `.desktop` 入口与图标，零 GTK/Python 额外闭包。
    - 点击自动确保 `foundation-sunshine.service` 已启动并等待端口就绪，再以 Chrome `--app=https://localhost:47990 --ozone-platform-hint=auto` 独立窗口打开（原生 Wayland 渲染，复用日常 Chrome Profile Cookie 与内置 30 天 Remember-Me 会话，勾一次「记住我」即可长期免登录）。
@@ -18,13 +18,14 @@
    - 在 `DisplayAdvanced.vue` 中屏蔽 Linux 下无意义的 `MatLiveSettings`（每 3s 轮询 `/api/mat/status`）与 `NvidiaVsyncCard`。
 4. **NixOS + NVIDIA C++ 兼容性补丁**：
    - `nix/patches/nvenc-linux-version-check.patch`：修复上游 `nvenc_cuda.cpp` 误把 `NvEncodeAPIGetMaxSupportedVersion()` 返回的 `(major<<4)|minor` 当作 `NVENCAPI_VERSION` 比较导致 Linux NVENC 必败并退回花屏 `av1_vulkan` 的严重 Bug。
+   - `nix/patches/linux-web-dir-env.patch`：支持通过 `SUNSHINE_WEB_DIR` 运行时指定前端静态目录，解耦 C++ 与 WebUI 构建缓存。
    - `nix/patches/linux-path-lookup.patch`：修复 `wlr_randr.cpp` 与 `compositor_output.cpp` 硬编码 `/usr/bin` 导致 NixOS 上永远检测不到合成器工具的问题。
    - `nix/patches/cuda-cstdint.patch`：为 `cuda.cu` 补齐 `<cstdint>` 头文件（GCC 13/14 兼容），并在 `nix/package.nix` 中兼容系统 Boost 下的 `Boost::asio`/`Boost::beast` header-only 目标。
 5. **NixOS + Umbriel + NVIDIA 模块 (`nix/module.nix`)**：
    - 通过 `overlays.default` 复用宿主 `nixpkgs`，避免双份闭包。
    - 使用 `autoAddDriverRunpath` 将 `/run/opengl-driver/lib` 写入 ELF `DT_RUNPATH`（兼容 `AT_SECURE=1` 且不污染子进程 `LD_LIBRARY_PATH`）。
-   - 默认开启 `capSysAdmin = true` 与 `enableVirtualDisplay = true`，通过 `security.wrappers` 向真实 ELF（`.sunshine-wrapped`）授予 `cap_sys_admin,cap_dac_read_search,cap_dac_override,cap_sys_ptrace+p`，同时支持 Umbriel KMS 抓屏与 Linux 原生虚拟显示器（VDD）；systemd `path` 暴露 `wlr-randr` 与 `xdg-utils`，并等待 `pipewire-pulse.service` 启动。
-   - 自动启用 `services.avahi`（Moonlight mDNS 发现）、`hardware.uinput.enable` 与 `uhid` 规则，并在 `services.sunshine` 端口冲突或缺少 `services.pipewire.pulse.enable` 时发出提醒。
+   - 默认开启 `capSysAdmin = true` 与 `enableVirtualDisplay = true`，通过 `security.wrappers` 向真实 ELF（`unwrapped/bin/sunshine`）授予 `cap_sys_admin,cap_dac_read_search,cap_dac_override,cap_sys_ptrace+p`，同时支持 Umbriel KMS 抓屏与 Linux 原生虚拟显示器（VDD）；systemd 注入 `SUNSHINE_WEB_DIR` 并在 `path` 中暴露 `wlr-randr` 与 `xdg-utils`，等待 `pipewire-pulse.service` 启动。
+   - 自动启用 `services.avahi`（Moonlight mDNS 发现）、`hardware.uinput.enable` 与 `uhid` 规则，在 `services.sunshine` 端口冲突时通过断言拦截，并在缺少 `services.pipewire.pulse.enable` 时发出警告。
 
 ## 直接试构建
 

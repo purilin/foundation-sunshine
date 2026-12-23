@@ -1,0 +1,142 @@
+diff --git a/src/confighttp.cpp b/src/confighttp.cpp
+index 2a8fbe4..4089864 100644
+--- a/src/confighttp.cpp
++++ b/src/confighttp.cpp
+@@ -29,10 +29,10 @@ namespace confighttp {
+ 
+     // An update that was stopped between moving the Web UI folder aside and finishing leaves the
+     // old folder beside the live one; use it when the live one is not complete.
+-    if (confighttp::web_install::recover_previous(file_handler::path_from_utf8(WEB_DIR))) {
++    if (confighttp::web_install::recover_previous(file_handler::path_from_utf8(confighttp::web_dir()))) {
+       BOOST_LOG(warning) << "The Web UI folder was missing; the one an interrupted update left aside was put back"sv;
+     }
+-    else if (!confighttp::web_install::is_complete(file_handler::path_from_utf8(WEB_DIR))) {
++    else if (!confighttp::web_install::is_complete(file_handler::path_from_utf8(confighttp::web_dir()))) {
+       BOOST_LOG(error) << "The Web UI folder is missing or incomplete: this installation needs a repair (run the installer again)"sv;
+     }
+ 
+diff --git a/src/confighttp.h b/src/confighttp.h
+index 43ca8d1..0d2d196 100644
+--- a/src/confighttp.h
++++ b/src/confighttp.h
+@@ -4,10 +4,38 @@
+  */
+ #pragma once
+ 
++#include <cstdlib>
++#include <filesystem>
++#include <string>
++
+ // Also used by the tray icon asset paths.
+ #define WEB_DIR SUNSHINE_ASSETS_DIR "/web/"
+ 
+ namespace confighttp {
++  inline const std::string &
++  web_dir() {
++    static const std::string dir = []() {
++      std::string value { WEB_DIR };
++      if (const char *env = std::getenv("SUNSHINE_WEB_DIR"); env && env[0] == '/') {
++        const std::filesystem::path candidate { env };
++        bool has_parent_ref = false;
++        for (const auto &part : candidate) {
++          if (part == "..") {
++            has_parent_ref = true;
++            break;
++          }
++        }
++        if (!has_parent_ref) {
++          value = env;
++        }
++      }
++      if (!value.empty() && value.back() != '/') {
++        value.push_back('/');
++      }
++      return value;
++    }();
++    return dir;
++  }
+   constexpr auto PORT_HTTPS = 1;
+   void
+   start();
+diff --git a/src/confighttp/assets.cpp b/src/confighttp/assets.cpp
+index 2aaae0a..947a04d 100644
+--- a/src/confighttp/assets.cpp
++++ b/src/confighttp/assets.cpp
+@@ -91,7 +91,7 @@ namespace confighttp::assets {
+       print_req(request);
+ 
+       std::error_code page_error;
+-      if (!fs::is_regular_file(file_handler::path_from_utf8(std::string(WEB_DIR) + pageName), page_error)) {
++      if (!fs::is_regular_file(file_handler::path_from_utf8(confighttp::web_dir() + pageName), page_error)) {
+         // An empty 200 left the Control Panel's embedded pages blank; name the problem instead.
+         BOOST_LOG(error) << "Web UI page is missing from the installation: "sv << pageName;
+         web::CaseInsensitiveMultimap missing_headers;
+@@ -100,7 +100,7 @@ namespace confighttp::assets {
+         response->write(web::StatusCode::service_unavailable, web_install::incomplete_page(), missing_headers);
+         return;
+       }
+-      std::string content = file_handler::read_file((std::string(WEB_DIR) + pageName).c_str());
++      std::string content = file_handler::read_file((confighttp::web_dir() + pageName).c_str());
+       web::CaseInsensitiveMultimap headers;
+       headers.emplace("Content-Type", "text/html; charset=utf-8");
+       headers.emplace("X-Content-Type-Options", "nosniff");
+@@ -186,24 +186,24 @@ namespace confighttp::assets {
+ 
+     void
+     getFaviconImage(resp_https_t response, req_https_t request) {
+-      getStaticResource(response, request, WEB_DIR "images/sunshine.ico", "image/x-icon");
++      getStaticResource(response, request, confighttp::web_dir() + "images/sunshine.ico", "image/x-icon");
+     }
+ 
+     void
+     getSunshineLogoImage(resp_https_t response, req_https_t request) {
+-      getStaticResource(response, request, WEB_DIR "images/logo-sunshine-256.png", "image/png");
++      getStaticResource(response, request, confighttp::web_dir() + "images/logo-sunshine-256.png", "image/png");
+     }
+ 
+     void
+     getAlkaidLabLogoImage(resp_https_t response, req_https_t request) {
+       if (!authenticate(response, request)) return;
+-      getStaticResource(response, request, WEB_DIR "images/logo-alkaidlab.png", "image/png");
++      getStaticResource(response, request, confighttp::web_dir() + "images/logo-alkaidlab.png", "image/png");
+     }
+ 
+     void
+     getNatPierceLogoImage(resp_https_t response, req_https_t request) {
+       if (!authenticate(response, request)) return;
+-      getStaticResource(response, request, WEB_DIR "images/logo-natpierce.png", "image/png");
++      getStaticResource(response, request, confighttp::web_dir() + "images/logo-natpierce.png", "image/png");
+     }
+ 
+     void
+@@ -280,7 +280,7 @@ namespace confighttp::assets {
+     void
+     getNodeModules(resp_https_t response, req_https_t request) {
+       // print_req(request);
+-      fs::path webDirPath = file_handler::path_from_utf8(WEB_DIR);
++      fs::path webDirPath = file_handler::path_from_utf8(confighttp::web_dir());
+       fs::path nodeModulesPath(webDirPath / "assets");
+ 
+       // .relative_path is needed to shed any leading slash that might exist in the request path
+diff --git a/src/confighttp/auth.cpp b/src/confighttp/auth.cpp
+index ac2d7bb..2809c4a 100644
+--- a/src/confighttp/auth.cpp
++++ b/src/confighttp/auth.cpp
+@@ -667,7 +667,7 @@ namespace confighttp {
+         }
+       }
+ 
+-      const auto page = file_handler::path_from_utf8(std::string(WEB_DIR) + "login.html");
++      const auto page = file_handler::path_from_utf8(confighttp::web_dir() + "login.html");
+       std::error_code error;
+       if (std::filesystem::is_regular_file(page, error)) {
+         if (response->write_file(web::StatusCode::ok, page, {
+@@ -729,7 +729,7 @@ load();
+       // This page is what an install without its Web UI folder shows: say so, in plain words, so
+       // it is not taken for a foreign site.
+       std::string fallback_page { fallback };
+-      if (!web_install::is_complete(file_handler::path_from_utf8(WEB_DIR))) {
++      if (!web_install::is_complete(file_handler::path_from_utf8(confighttp::web_dir()))) {
+         if (const auto style_end = fallback_page.find("</style>"); style_end != std::string::npos) {
+           fallback_page.insert(style_end, web_install::notice_style());
+         }

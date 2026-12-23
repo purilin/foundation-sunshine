@@ -22,8 +22,14 @@ let
       "cap_sys_admin,cap_dac_read_search,cap_dac_override,cap_sys_ptrace+p"
     else
       "cap_sys_admin+p";
-  # When capabilities are needed, point security.wrappers at the real ELF binary (.sunshine-wrapped),
-  # because Linux ignores file capabilities on `#!` shell scripts created by wrapProgram.
+  # When capabilities are needed, point security.wrappers at the real ELF binary
+  # (unwrapped/bin/sunshine, or .sunshine-wrapped for legacy single-layer packages),
+  # because Linux ignores file capabilities on `#!` shell scripts created by makeWrapper.
+  wrapperSource =
+    if pkg ? unwrapped then
+      "${pkg.unwrapped}/bin/sunshine"
+    else
+      "${pkg}/bin/.sunshine-wrapped";
   sunshineBin =
     if needsWrapper then
       "${config.security.wrapperDir}/foundation-sunshine"
@@ -190,7 +196,7 @@ in
       owner = "root";
       group = "root";
       capabilities = wrapperCaps;
-      source = "${pkg}/bin/.sunshine-wrapped";
+      source = wrapperSource;
     };
 
     networking.firewall = lib.mkIf cfg.openFirewall {
@@ -215,6 +221,9 @@ in
         pkgs.wlr-randr
         pkgs.xdg-utils
       ];
+      environment = lib.optionalAttrs (pkg ? ui) {
+        SUNSHINE_WEB_DIR = "${pkg.ui}/build/assets/web/";
+      };
       wantedBy = lib.optionals cfg.autoStart [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
       after = [
