@@ -1,3 +1,166 @@
+diff --git a/src_assets/common/assets/web/components/AppEditor.vue b/src_assets/common/assets/web/components/AppEditor.vue
+index 88f0a6c..2f6a6ff 100644
+--- a/src_assets/common/assets/web/components/AppEditor.vue
++++ b/src_assets/common/assets/web/components/AppEditor.vue
+@@ -450,13 +450,20 @@ const errorOf = (fieldName) => {
+ const isOn = (value) => value === true || value === 'true'
+ const setFlag = (key, on) => { formData.value[key] = on ? 'true' : 'false' }
+ 
+-const COMMAND_EXAMPLES = [
+-  { code: 'cmd /c "start xbox:"', label: 'Xbox Game' },
+-  { code: 'steam://open/bigpicture', label: 'Steam Big Picture' },
+-  { code: 'cmd /c "start ms-gamebar:"', label: 'Xbox Game Bar' },
+-  { code: 'cmd /c "start playnite://playnite/showMainWindow"', label: 'Playnite' },
+-  { code: '"C:\\Program Files\\...\\game.exe"', label: '' },
+-]
++const COMMAND_EXAMPLES = computed(() => (isWindows.value
++  ? [
++      { code: 'cmd /c "start xbox:"', label: 'Xbox Game' },
++      { code: 'steam://open/bigpicture', label: 'Steam Big Picture' },
++      { code: 'cmd /c "start ms-gamebar:"', label: 'Xbox Game Bar' },
++      { code: 'cmd /c "start playnite://playnite/showMainWindow"', label: 'Playnite' },
++      { code: '"C:\\Program Files\\...\\game.exe"', label: '' },
++    ]
++  : [
++      { code: 'steam steam://open/bigpicture', label: 'Steam Big Picture' },
++      { code: 'steam steam://rungameid/123456', label: 'Steam Game' },
++      { code: 'flatpak run com.heroicgameslauncher.hgl', label: 'Heroic / Flatpak' },
++      { code: '/usr/bin/game', label: '' },
++    ]))
+ const modeOptions = computed(() => [
+   { value: 'inherit', label: t('apps.rtx_hdr_inherit') },
+   { value: 'on', label: t('apps.rtx_hdr_on') },
+diff --git a/src_assets/common/assets/web/composables/useComponentStatus.js b/src_assets/common/assets/web/composables/useComponentStatus.js
+index 8e63f86..7df1962 100644
+--- a/src_assets/common/assets/web/composables/useComponentStatus.js
++++ b/src_assets/common/assets/web/composables/useComponentStatus.js
+@@ -43,12 +43,12 @@ export function useComponentStatus({ locale, openPage, openAbout } = {}) {
+     openPage,
+     sources: {
+       vdd: () => apiJson('/api/vdd/status'),
+-      vulkan: () => apiJson('/api/vulkan-hdr-bridge'),
++      vulkan: async () => ((await config(false))?.platform === 'windows' ? apiJson('/api/vulkan-hdr-bridge') : { supported: false, state: 'unsupported' }),
+       dualsense: async () => dualsenseRaw(await apiJson('/api/dualsense/tuning')),
+       mic: async () => { const s = await apiJson('/api/microphone/status'); return { state: microphoneState(s), backend: s?.active_backend || s?.configured_backend } },
+       encoder: { read: async () => encoderOf(await config(false)), fresh: async () => encoderOf(await config(true)) },
+       host: { read: async () => hostOf(await config(false)), fresh: async () => { const cfg = await config(true); await update.check(false); return hostOf(cfg) } },
+-      sparxie: () => sparxieCall('/api/sparxie/status'),
++      sparxie: async () => ((await config(false))?.platform === 'windows' ? sparxieCall('/api/sparxie/status') : { ok: false, state: 'unsupported' }),
+     },
+     actions: {
+       vdd: { note: 'viaPanel' }, usb: { note: 'viaPanel' }, vigem: { note: 'viaPanel' }, mouse: { note: 'viaPanel' }, vulkan: { note: 'viaPanel' }, mic: { note: 'viaPanel' },
+diff --git a/src_assets/common/assets/web/composables/useDisplayLive.js b/src_assets/common/assets/web/composables/useDisplayLive.js
+index a1b5af6..0887c56 100644
+--- a/src_assets/common/assets/web/composables/useDisplayLive.js
++++ b/src_assets/common/assets/web/composables/useDisplayLive.js
+@@ -1,4 +1,5 @@
+ import { computed, ref, watch } from 'vue'
++import { apiJson } from '../utils/apiFetch.js'
+ 
+ // Changing the display itself: the resolution, the refresh rate and the scaling of the display that is streamed (or the one the person chose). The browser cannot do it; the
+ // control panel can, through two commands of its own (list_display_modes / set_display_mode) and the DPI path it already has (get_current_dpi / set_desktop_dpi). In the panel's
+@@ -23,7 +24,8 @@ export const SCALES = Object.freeze([100, 125, 150, 175, 200, 225, 250, 275, 300
+  */
+ export function useDisplayLive(target) {
+   const invoke = invoker()
+-  const live = !!invoke
++  const live = ref(!!invoke)
++  let linuxOutput = null
+   const modes = ref([])
+   const model = ref({ resolution: '', refresh: 0, scale: 100 })
+   const state = ref('')
+@@ -38,15 +40,32 @@ export function useDisplayLive(target) {
+   })
+ 
+   async function load() {
+-    if (!invoke) return
+     loading.value = true
++    if (invoke) {
++      try {
++        const answer = await invoke('list_display_modes', { device: target() || null })
++        modes.value = Array.isArray(answer?.modes) ? answer.modes : []
++        const cur = answer?.current
++        if (cur) model.value = { ...model.value, resolution: `${cur.width}x${cur.height}`, refresh: cur.hz }
++      } catch (e) { modes.value = []; error.value = String(e) }
++      try { const dpi = await invoke('get_current_dpi'); if (dpi) model.value = { ...model.value, scale: SCALES.includes(dpi) ? dpi : Math.min(300, Math.max(100, Math.round(dpi / 25) * 25)) } } catch { /* the scaling stays at 100 */ }
++      loading.value = false
++      return
++    }
+     try {
+-      const answer = await invoke('list_display_modes', { device: target() || null })
+-      modes.value = Array.isArray(answer?.modes) ? answer.modes : []
+-      const cur = answer?.current
+-      if (cur) model.value = { ...model.value, resolution: `${cur.width}x${cur.height}`, refresh: cur.hz }
+-    } catch (e) { modes.value = []; error.value = String(e) }
+-    try { const dpi = await invoke('get_current_dpi'); if (dpi) model.value = { ...model.value, scale: SCALES.includes(dpi) ? dpi : Math.min(300, Math.max(100, Math.round(dpi / 25) * 25)) } } catch { /* the scaling stays at 100 */ }
++      const res = await apiJson('/api/display/layout')
++      const list = Array.isArray(res?.outputs) ? res.outputs : []
++      const picked = list.find((o) => o.is_virtual && o.enabled) || list.find((o) => o.enabled) || list[0] || null
++      linuxOutput = picked
++      live.value = res?.backend === 'wlr-randr' && !!picked
++      if (picked && picked.width && picked.height) {
++        const hz = Math.round(Number(picked.refresh) || 60)
++        modes.value = [{ width: picked.width, height: picked.height, hz: [hz] }]
++        const pct = Math.round((Number(picked.scale) || 1) * 100)
++        const clamped = SCALES.includes(pct) ? pct : Math.min(300, Math.max(100, Math.round(pct / 25) * 25))
++        model.value = { resolution: `${picked.width}x${picked.height}`, refresh: hz, scale: clamped }
++      }
++    } catch { /* non-Linux or layout API unavailable */ }
+     loading.value = false
+   }
+   watch(target, load)
+@@ -59,14 +78,33 @@ export function useDisplayLive(target) {
+   })
+ 
+   async function apply({ kind }) {
+-    if (!invoke) return
++    if (!invoke && !linuxOutput) return
+     state.value = 'applying'
+     error.value = ''
+     try {
+-      if (kind === 'scale') await invoke('set_desktop_dpi', { dpi: model.value.scale })
+-      else {
+-        const [width, height] = String(model.value.resolution).split('x').map(Number)
+-        await invoke('set_display_mode', { device: target() || null, width, height, hz: Math.round(model.value.refresh) })
++      if (invoke) {
++        if (kind === 'scale') await invoke('set_desktop_dpi', { dpi: model.value.scale })
++        else {
++          const [width, height] = String(model.value.resolution).split('x').map(Number)
++          await invoke('set_display_mode', { device: target() || null, width, height, hz: Math.round(model.value.refresh) })
++        }
++      }
++      else if (kind === 'scale' && linuxOutput) {
++        const scale = Math.min(4, Math.max(0.5, Number(model.value.scale) / 100))
++        const body = {
++          outputs: [{
++            name: linuxOutput.name,
++            x: Math.round(Number(linuxOutput.x) || 0),
++            y: Math.round(Number(linuxOutput.y) || 0),
++            scale,
++            transform: linuxOutput.transform || 'normal',
++          }],
++        }
++        if (linuxOutput.is_virtual) {
++          body.vdd_position = { x: Math.round(Number(linuxOutput.x) || 0), y: Math.round(Number(linuxOutput.y) || 0), scale, transform: linuxOutput.transform || 'normal' }
++        }
++        const res = await apiJson('/api/display/layout', { method: 'POST', body })
++        if (!res?.status) throw new Error(res?.error || 'Failed to apply display scale')
+       }
+       state.value = 'applied'
+       setTimeout(() => { if (state.value === 'applied') state.value = '' }, 2500)
+diff --git a/src_assets/common/assets/web/configs/tabs/Audio.vue b/src_assets/common/assets/web/configs/tabs/Audio.vue
+index 16ebe13..73ead5b 100644
+--- a/src_assets/common/assets/web/configs/tabs/Audio.vue
++++ b/src_assets/common/assets/web/configs/tabs/Audio.vue
+@@ -72,7 +72,7 @@ const micPills = computed(() => {
+   ]
+ })
+ // every way the host offers, side by side: short names on the buttons, what each does in the line below
+-const micBackends = computed(() => ['auto', 'usbip_experimental', 'vb_cable', 'disabled'].map((value) => ({ value, label: t(`config.route_mic_backend_${value}`) })))
++const micBackends = computed(() => (props.platform === 'windows' ? ['auto', 'usbip_experimental', 'vb_cable', 'disabled'] : ['auto', 'disabled']).map((value) => ({ value, label: t(`config.route_mic_backend_${value}`) })))
+ const micBackendText = computed(() => t({ auto: 'config.microphone_redirect_backend_auto', usbip_experimental: 'config.microphone_redirect_backend_usbip', vb_cable: 'config.microphone_redirect_backend_vb', disabled: 'config.microphone_redirect_backend_disabled' }[microphoneBackend.value] || 'config.microphone_redirect_backend_auto'))
+ 
+ const refreshMicrophoneStatus = async ({ quiet = false, afterPending = false } = {}) => {
 diff --git a/src_assets/common/assets/web/configs/tabs/Display.vue b/src_assets/common/assets/web/configs/tabs/Display.vue
 index 360b798..e86204f 100644
 --- a/src_assets/common/assets/web/configs/tabs/Display.vue
@@ -55,10 +218,18 @@ index 11de569..e8a5470 100644
        <NvidiaVsyncCard :config="config" :platform="platform" />
      </MGroup>
 diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
-index 29de129..d20b963 100644
+index 29de129..44ec639 100644
 --- a/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
 +++ b/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
-@@ -39,7 +39,7 @@ const targetName = computed(() => modeTarget.value?.name || (chosen.value === 'a
+@@ -32,14 +32,14 @@ const chosen = computed({
+ const modeTarget = computed(() => modeTargetOf(chosen.value, physical.value))
+ const target = computed(() => modeTarget.value?.gdi || '')
+ const live = useDisplayLive(() => target.value)
+-const { model: modeModel, resolutions: modeResolutions, refreshes: modeRefreshes, state: modeState, error: modeError } = live
++const { live: modeLive, model: modeModel, resolutions: modeResolutions, refreshes: modeRefreshes, state: modeState, error: modeError } = live
+ live.load()
+ const streamed = computed(() => !!props.session)
+ const targetName = computed(() => modeTarget.value?.name || (chosen.value === 'auto' || chosen.value === 'virtual' ? x.value.display.auto : ''))
  const sizeOf = (id) => (id === chosen.value && modeModel.value.resolution ? modeModel.value.resolution : '')
  const cards = computed(() => [
    { id: 'auto', kind: 'auto', title: x.value.display.auto, text: x.value.display.autoText, size: sizeOf('auto') },
@@ -101,7 +272,15 @@ index 29de129..d20b963 100644
        <MItem :icon="privacyEnabled ? 'wallpaper' : 'dark_mode'" wrap :title="privacyEnabled ? t('config.vdd_privacy_setup') : t('config.screenoff_card_title')" :text="screenoffReady ? t('config.screenoff_status_ready') : t('config.screenoff_status_todo')">
          <template #trail>
            <MInfo v-if="privacyEnabled" :text="t('config.vdd_privacy_screen_desc')" />
-@@ -141,7 +136,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+@@ -134,14 +129,14 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+   <MSection :title="x.sections.output.mode">
+     <MModeCard
+       v-model="modeModel" :resolutions="modeResolutions" :refreshes="modeRefreshes" :scales="SCALES" :target="targetName" :streaming="streamed"
+-      :live="live.live" :state="modeState" :error="modeError" :locale="locale" data-cfg="display_mode" @apply="live.apply"
++      :live="modeLive" :state="modeState" :error="modeError" :locale="locale" data-cfg="display_mode" @apply="live.apply"
+     />
+     <MGroup>
+       <CfgSwitch :config="config" k="variable_refresh_rate" def="disabled" />
      </MGroup>
    </MSection>
  
@@ -725,6 +904,19 @@ index 780ea6c..bccb5c3 100644
 +  font-weight: 600;
 +}
 +</style>
+diff --git a/src_assets/common/assets/web/views/Apps.vue b/src_assets/common/assets/web/views/Apps.vue
+index e535850..cb55d45 100644
+--- a/src_assets/common/assets/web/views/Apps.vue
++++ b/src_assets/common/assets/web/views/Apps.vue
+@@ -169,7 +169,7 @@
+           <MGroup>
+             <MSwitchItem v-if="isTauriEnv()" v-model="scanOptions.extractIcons" :title="$t('apps.scan_options.extract_icons')" :text="$t('apps.scan_options.extract_icons_desc')" />
+           </MGroup>
+-          <MField v-if="!isTauriEnv()" v-model="scanOptions.directory" :label="$t('apps.scan_options.directory_path')" placeholder="D:\\Games" />
++          <MField v-if="!isTauriEnv()" v-model="scanOptions.directory" :label="$t('apps.scan_options.directory_path')" :placeholder="platform === 'windows' ? 'D:\\Games' : '~/Games'" />
+           <MFooter v-if="!isTauriEnv()">{{ $t('apps.scan_options.directory_host_note') }}</MFooter>
+         </MSection>
+ 
 diff --git a/src_assets/common/assets/web/views/WebShell.vue b/src_assets/common/assets/web/views/WebShell.vue
 index 007e9f7..684d682 100644
 --- a/src_assets/common/assets/web/views/WebShell.vue
