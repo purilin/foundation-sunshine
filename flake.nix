@@ -84,6 +84,11 @@
         };
       rev = self.shortRev or self.dirtyShortRev or "dirty";
       lastModifiedDate = self.lastModifiedDate or "19700101";
+      panelVersion = "0-unstable-${lib.concatStringsSep "-" [
+        (builtins.substring 0 4 lastModifiedDate)
+        (builtins.substring 4 2 lastModifiedDate)
+        (builtins.substring 6 2 lastModifiedDate)
+      ]}";
 
       submodules = {
         build-deps = sub-build-deps;
@@ -118,7 +123,10 @@
             rev
             lastModifiedDate
             ;
-          cudaSupport = final.config.cudaSupport or true;
+          cudaSupport = final.config.cudaSupport or final.stdenv.hostPlatform.isx86_64;
+        };
+        foundation-sunshine-panel = final.callPackage ./nix/panel.nix {
+          version = panelVersion;
         };
       };
 
@@ -137,6 +145,9 @@
               lastModifiedDate
               ;
             cudaSupport = false;
+          };
+          foundation-sunshine-panel = pkgs.callPackage ./nix/panel.nix {
+            version = panelVersion;
           };
           default =
             if system == "x86_64-linux" then

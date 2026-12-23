@@ -30,6 +30,19 @@ in
       '';
     };
 
+    enablePanel = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Install the native GTK4 + Libadwaita Foundation Sunshine control panel and desktop entry.";
+    };
+
+    panelPackage = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.foundation-sunshine-panel;
+      defaultText = lib.literalExpression "pkgs.foundation-sunshine-panel";
+      description = "Native GTK4 + Libadwaita control panel package to install when `enablePanel` is true.";
+    };
+
     autoStart = lib.mkOption {
       type = lib.types.bool;
       default = true;
@@ -89,7 +102,7 @@ in
       ++ lib.optional (!config.services.pipewire.enable)
         "services.foundation-sunshine: `services.pipewire.enable` is false; Wayland Portal/audio capture may be degraded.";
 
-    environment.systemPackages = [ pkg ];
+    environment.systemPackages = [ pkg ] ++ lib.optional cfg.enablePanel cfg.panelPackage;
 
     # Enable Avahi mDNS publishing by default for Moonlight client discovery.
     services.avahi = {
