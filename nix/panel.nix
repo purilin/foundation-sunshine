@@ -8,6 +8,7 @@
   libadwaita,
   librsvg,
   adwaita-icon-theme,
+  libsecret,
   xdg-utils,
   icon ? ../assets/brand/sunshine.svg,
   version ? "0-unstable",
@@ -19,6 +20,7 @@ stdenvNoCC.mkDerivation {
   pname = "foundation-sunshine-panel";
   inherit version;
 
+  strictDeps = true;
   dontUnpack = true;
   dontBuild = true;
   dontWrapGApps = true;
@@ -33,6 +35,7 @@ stdenvNoCC.mkDerivation {
     libadwaita
     librsvg
     adwaita-icon-theme
+    libsecret
     pythonEnv
   ];
 
@@ -46,6 +49,8 @@ stdenvNoCC.mkDerivation {
 
     cp ${./panel/api.py} "$out/libexec/foundation-sunshine-panel/api.py"
     cp ${./panel/system_info.py} "$out/libexec/foundation-sunshine-panel/system_info.py"
+    cp ${./panel/umbriel.py} "$out/libexec/foundation-sunshine-panel/umbriel.py"
+    cp ${./panel/keyring_store.py} "$out/libexec/foundation-sunshine-panel/keyring_store.py"
     cp ${./panel/app.py} "$out/libexec/foundation-sunshine-panel/app.py"
     chmod 644 "$out/libexec/foundation-sunshine-panel/"*.py
 

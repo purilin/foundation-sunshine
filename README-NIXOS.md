@@ -6,18 +6,21 @@
 
 1. **纯净 Flake 接入（零 `?submodules=1`、零手工 `npmDepsHash`）**：
    - 将 Linux 构建所需的 10 个子模块固定为 `flake.nix` 的 `inputs` 并在 `postUnpack` 注入，消费者直接写 `github:purilin/foundation-sunshine/nixos-wayland` 即可。
-   - `nix/ui.nix` 使用 `pkgs.importNpmLock` + `importNpmLock.buildNodeModules` 直接从 `package-lock.json` 解析前端依赖，**无需手工算 Hash**。
+   - `nix/ui.nix` 使用 `pkgs.importNpmLock` + `importNpmLock.buildNodeModules` 直接从补齐 `resolved`/`integrity` 的 `nix/ui-package-lock.json` 解析前端依赖，**无需手工算 Hash**。
 2. **原生 Linux / Wayland 控制面板 (`nix/panel/` + `nix/panel.nix`)**：
    - 仿照 Foundation Panel 布局，使用 **GTK4 + Libadwaita** 原生重制（无 WebKitGTK/NVIDIA DMABUF 黑屏坑，自动跟随系统深浅色），默认随模块自动安装（`enablePanel = true`），自带 `Foundation Sunshine 控制面板` `.desktop` 入口与图标。
-   - 支持服务启停/重启（`foundation-sunshine.service`）、运行状态总览（GPU/NVENC、Wayland 合成器、PipeWire、Avahi、端口状态）、Moonlight 4 位 PIN 配对与客户端管理、核心串流配置读写、应用列表查看、实时 `journalctl` 日志过滤与一键跳转完整 WebUI。
-   - Windows 专属组件（ZakoVDD、Vulkan HDR Bridge、RTSS/MAT、USB/IP）明确以「Linux 暂不支持」占位展示。
+   - **Umbriel 原生虚拟显示器（替代 Windows VDD）**：集成 `umbriel output-create` / `output-destroy` / `outputs --json` / `msg output-enable|disable`，支持一键创建预设/自定义分辨率虚拟屏、实时启停与设为 Sunshine 目标显示器。
+   - **应用列表完整 CRUD + 按次虚拟屏**：支持新增、编辑、删除串流应用，并提供一键开关，自动写入 `prep-cmd` 在串流开始时按客户端分辨率创建虚拟屏、断开后自动销毁。
+   - **NVENC / HEVC / AV1 / 虚拟麦控制**：直接切换 `nvenc_preset`（P1–P7）、`hevc_mode`、`av1_mode`、`audio_sink` 与 `microphone_redirect_backend`（PipeWire 虚拟麦）。
+   - **系统密钥环自动登录**：通过 `libsecret` 安全保存与清除 Sunshine 管理凭据，下次打开自动登录；同时支持服务启停/重启、Moonlight PIN 配对、实时 `journalctl` 日志过滤与一键跳转完整 WebUI。
+   - Windows 专属组件（Vulkan HDR Bridge、RTSS/MAT、USB/IP）明确以「Windows 专属」占位展示。
 3. **WebUI 不可用状态占位（零无效轮询）**：`nix/patches/webui-linux-unavailable.patch`
    - 在 `WebShell.vue` 中向 Linux 侧边栏开放「HDR」「基地虚拟显示器」入口。
    - 在 `Display.vue` 中改用 `v-if="platform === 'windows'"` + `v-else` 静态占位横幅，避免挂载 Windows 组件触发 `/api/vdd/status` 与 `/api/vulkan-hdr-bridge` 报错。
    - 在 `DisplayAdvanced.vue` 中屏蔽 Linux 下无意义的 `MatLiveSettings`（每 3s 轮询 `/api/mat/status`）与 `NvidiaVsyncCard` 监听器。
 4. **NixOS C++ 兼容性补丁**：
-   - `nix/patches/linux-path-lookup.patch`：修复 `wlr_randr.cpp` 与 `compositor_output.cpp` 硬编码 `/usr/bin` 导致 NixOS 上永远检测不到合成器工具的问题。
-   - `nix/patches/cuda-cstdint.patch`：为 `cuda.cu` 补齐 `<cstdint>` 头文件（GCC 13/14 兼容）。
+   - `nix/patches/linux-path-lookup.patch`：修复 `wlr_randr.cpp` 与 `compositor_output.cpp` 硬编码 `/usr/bin` 导致 NixOS 上永远检测不到合成器工具的问题（并在包装器 PATH 中内置 `wlr-randr`）。
+   - `nix/patches/cuda-cstdint.patch`：为 `cuda.cu` 补齐 `<cstdint>` 头文件（GCC 13/14 兼容），并在 `nix/package.nix` 中兼容系统 Boost 下的 `Boost::asio`/`Boost::beast` header-only 目标。
 5. **NixOS + Umbriel + NVIDIA 模块 (`nix/module.nix`)**：
    - 通过 `overlays.default` 复用宿主 `nixpkgs`，避免双份闭包。
    - 使用 `autoAddDriverRunpath` 将 `/run/opengl-driver/lib` 写入 ELF `DT_RUNPATH`（兼容 `AT_SECURE=1` 且不污染子进程 `LD_LIBRARY_PATH`）。

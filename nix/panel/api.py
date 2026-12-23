@@ -202,3 +202,11 @@ class SunshineApiClient:
 
     def list_apps(self) -> ApiResult:
         return self.request("GET", "/api/apps")
+
+    def save_app(self, apps: list[dict[str, Any]], edit_app: dict[str, Any]) -> ApiResult:
+        return self.request("POST", "/api/apps", {"apps": apps, "editApp": edit_app})
+
+    def delete_app(self, index: int) -> ApiResult:
+        if not isinstance(index, int) or index < 0:
+            return ApiResult(ok=False, status=0, error="无效的应用索引")
+        return self.request("DELETE", f"/api/apps/{index}")

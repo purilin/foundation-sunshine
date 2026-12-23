@@ -20,6 +20,8 @@ gi.require_version("Adw", "1")
 gi.require_version("Pango", "1.0")
 from gi.repository import Adw, Gdk, Gio, GLib, Gtk, Pango  # noqa: E402
 
+import keyring_store as keyring  # noqa: E402
+import umbriel  # noqa: E402
 from api import (  # noqa: E402
     ApiResult,
     SunshineApiClient,
@@ -51,6 +53,14 @@ CUSTOM_CSS = """
   padding: 4px 12px;
   font-weight: 700;
 }
+.status-pill-accent {
+  background-color: alpha(@accent_color, 0.16);
+  color: @accent_color;
+  border-radius: 999px;
+  padding: 3px 10px;
+  font-size: 12px;
+  font-weight: 600;
+}
 .metric-card {
   padding: 14px 16px;
 }
@@ -73,6 +83,26 @@ CUSTOM_CSS = """
   font-size: 12px;
 }
 """
+
+CODEC_MODE_LABELS = [
+    "0 · 自动 / 客户端决定",
+    "1 · 允许（默认）",
+    "2 · 允许 + HDR 10-bit",
+    "3 · 强制开启",
+]
+
+NVENC_PRESET_LABELS = [
+    "P1 · 最快（最低延迟）",
+    "P2 · 更快",
+    "P3 · 较快",
+    "P4 · 均衡（推荐）",
+    "P5 · 较高质量",
+    "P6 · 高质量",
+    "P7 · 最高质量",
+]
+
+MIC_BACKEND_VALUES = ["auto", "disabled"]
+MIC_BACKEND_LABELS = ["自动（PipeWire 虚拟麦）", "禁用客户端麦克风回传"]
 
 
 def _parse_port(url: str) -> int:
@@ -111,17 +141,37 @@ def _open_url(url: str) -> None:
         pass
 
 
+def _clamp_int(val: Any, lo: int, hi: int, default: int) -> int:
+    try:
+        n = int(val)
+        return max(lo, min(hi, n))
+    except Exception:
+        return default
+
+
+def _selected_index(combo: Adw.ComboRow, count: int, default: int = 0) -> int:
+    idx = combo.get_selected()
+    if idx == Gtk.INVALID_LIST_POSITION or idx < 0 or idx >= count:
+        return default
+    return int(idx)
+
+
 class FoundationPanelWindow(Adw.ApplicationWindow):
     def __init__(self, app: Adw.Application) -> None:
         super().__init__(application=app, title="Foundation Sunshine 控制面板")
-        self.set_default_size(1020, 680)
-        self.set_size_request(760, 520)
+        self.set_default_size(1060, 720)
+        self.set_size_request(780, 540)
 
         self.base_url = DEFAULT_URL
         self.port = _parse_port(self.base_url)
         self.api = SunshineApiClient(self.base_url)
+        self._logged_in_user: str = ""
         self._config_cache: dict[str, Any] = {}
+        self._apps_cache: list[dict[str, Any]] = []
         self._logs_full: str = ""
+        self._closed: bool = False
+        self._pending_timeouts: set[int] = set()
+        self.connect("close-request", self._on_close_request)
 
         self.toast_overlay = Adw.ToastOverlay()
         self.set_content(self.toast_overlay)
@@ -137,12 +187,54 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         first_row = self.nav_list.get_row_at_index(0)
         if first_row is not None:
             self.nav_list.select_row(first_row)
-        self.refresh_all()
+
+        self._try_keyring_autologin()
+
+    def _on_close_request(self, *_args: Any) -> bool:
+        self._closed = True
+        for source_id in list(self._pending_timeouts):
+            try:
+                GLib.source_remove(source_id)
+            except Exception:
+                pass
+        self._pending_timeouts.clear()
+        return False
+
+    def _run_bg(self, fn: Callable[[], Any], on_done: Callable[[Any], None]) -> None:
+        def _guarded(res: Any) -> None:
+            if not self._closed:
+                on_done(res)
+
+        _run_async(fn, _guarded)
 
     def _toast(self, message: str) -> None:
+        if self._closed:
+            return
         toast = Adw.Toast.new(message)
         toast.set_timeout(3)
         self.toast_overlay.add_toast(toast)
+
+    # ------------------------------------------------------------------
+    # Keyring auto-login
+    # ------------------------------------------------------------------
+    def _try_keyring_autologin(self) -> None:
+        def _load_and_login() -> tuple[str, ApiResult | None]:
+            creds = keyring.load_credentials(self.base_url)
+            if not creds:
+                return "", None
+            user, pwd = creds
+            return user, self.api.login(user, pwd)
+
+        def _done(res: tuple[str, ApiResult | None] | Exception) -> None:
+            if not isinstance(res, Exception):
+                user, login_res = res
+                if user and login_res is not None and login_res.ok:
+                    self._logged_in_user = user
+                    self.auth_btn.set_label(f"已登录 ({user})")
+                    self.auth_banner.set_revealed(False)
+            self.refresh_all()
+
+        self._run_bg(_load_and_login, _done)
 
     # ------------------------------------------------------------------
     # Sidebar
@@ -163,7 +255,7 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         nav_items = [
             ("overview", "概览", "view-grid-symbolic"),
             ("pairing", "配对与客户端", "network-wireless-symbolic"),
-            ("streaming", "串流与设备", "video-display-symbolic"),
+            ("streaming", "串流与虚拟屏", "video-display-symbolic"),
             ("apps", "应用列表", "application-x-executable-symbolic"),
             ("logs", "日志与诊断", "utilities-terminal-symbolic"),
         ]
@@ -217,13 +309,13 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         header.pack_end(refresh_btn)
 
         self.auth_btn = Gtk.Button(label="登录 API")
-        self.auth_btn.set_tooltip_text("登录 Sunshine 管理账号以读写配对、配置与应用")
-        self.auth_btn.connect("clicked", lambda *_: self._show_login_dialog())
+        self.auth_btn.set_tooltip_text("登录或退出 Sunshine 管理账号")
+        self.auth_btn.connect("clicked", lambda *_: self._on_auth_button_clicked())
         header.pack_end(self.auth_btn)
 
         content_toolbar.add_top_bar(header)
 
-        self.auth_banner = Adw.Banner(title="Sunshine API 需要身份验证才能读取配对设备与配置")
+        self.auth_banner = Adw.Banner(title="Sunshine API 需要身份验证才能读取配对设备、配置与应用")
         self.auth_banner.set_button_label("立即登录")
         self.auth_banner.connect("button-clicked", lambda *_: self._show_login_dialog())
         self.auth_banner.set_revealed(False)
@@ -255,7 +347,7 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         titles = {
             "overview": "概览",
             "pairing": "配对与客户端",
-            "streaming": "串流与设备",
+            "streaming": "串流与虚拟屏",
             "apps": "应用列表",
             "logs": "日志与诊断",
         }
@@ -263,6 +355,8 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         self.stack.set_visible_child_name(page_id)
         if page_id == "logs" and not self._logs_full:
             self.refresh_logs()
+        elif page_id == "streaming":
+            self.refresh_umbriel_outputs()
 
     # ------------------------------------------------------------------
     # Page 1: Overview
@@ -298,7 +392,7 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         grid = Gtk.Grid(column_spacing=12, row_spacing=12, column_homogeneous=True)
         self.card_clients = self._make_metric_card("已配对设备", "—", "等待连接 API")
         self.card_gpu = self._make_metric_card("GPU / 编码器", "检测中…", "NVENC / CUDA")
-        self.card_display = self._make_metric_card("合成器 / 显示", "检测中…", "Wayland 抓屏")
+        self.card_display = self._make_metric_card("合成器 / 虚拟屏", "检测中…", "Wayland 抓屏")
         self.card_audio = self._make_metric_card("音频 / 局域网发现", "检测中…", "PipeWire · Avahi")
 
         grid.attach(self.card_clients[0], 0, 0, 1, 1)
@@ -318,9 +412,18 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         pair_row.connect("activated", lambda *_: self._select_page(1))
         quick_group.add(pair_row)
 
+        vdd_row = Adw.ActionRow(
+            title="Umbriel 虚拟显示器与编码设置",
+            subtitle="一键创建串流虚拟屏、切换 NVENC / HEVC / AV1 与虚拟麦",
+            activatable=True,
+        )
+        vdd_row.add_suffix(Gtk.Image.new_from_icon_name("go-next-symbolic"))
+        vdd_row.connect("activated", lambda *_: self._select_page(2))
+        quick_group.add(vdd_row)
+
         webui_row = Adw.ActionRow(
             title="在浏览器中打开完整 WebUI",
-            subtitle=f"{self.base_url}（包含高级编码参数与全部配置项）",
+            subtitle=f"{self.base_url}（查看全部高级参数）",
             activatable=True,
         )
         webui_row.add_suffix(Gtk.Image.new_from_icon_name("external-link-symbolic"))
@@ -397,46 +500,116 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         return page
 
     # ------------------------------------------------------------------
-    # Page 3: Streaming & Devices
+    # Page 3: Streaming, Encoding & Umbriel Virtual Displays
     # ------------------------------------------------------------------
     def _build_streaming_page(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
 
+        # Umbriel Virtual Displays Group
+        vdd_group = Adw.PreferencesGroup(
+            title="Umbriel 虚拟显示器（原生替代 Windows VDD）",
+            description="通过 `umbriel output-create / output-destroy` 动态创建无物理屏的串流虚拟输出",
+        )
+        self.vdd_name_row = Adw.EntryRow(title="虚拟屏名称")
+        self.vdd_name_row.set_text("stream")
+
+        self.vdd_preset_row = Adw.ComboRow(title="分辨率与刷新率预设")
+        self.vdd_preset_row.set_model(Gtk.StringList.new(list(umbriel.VIRTUAL_MODE_PRESETS)))
+        self.vdd_preset_row.set_selected(3)  # 2560x1440@120
+
+        self.vdd_custom_mode_row = Adw.EntryRow(title="自定义模式（留空使用上方预设，如 1920x1080@90）")
+
+        vdd_action_row = Adw.ActionRow(
+            title="创建虚拟显示器",
+            subtitle="创建后可在下方设为 Sunshine 输出目标，或在「应用列表」中开启按次自动创建/销毁",
+        )
+        create_vdd_btn = Gtk.Button(label="创建虚拟屏")
+        create_vdd_btn.add_css_class("suggested-action")
+        create_vdd_btn.set_valign(Gtk.Align.CENTER)
+        create_vdd_btn.connect("clicked", lambda *_: self._on_create_virtual_output())
+        vdd_action_row.add_suffix(create_vdd_btn)
+
+        vdd_group.add(self.vdd_name_row)
+        vdd_group.add(self.vdd_preset_row)
+        vdd_group.add(self.vdd_custom_mode_row)
+        vdd_group.add(vdd_action_row)
+        page.add(vdd_group)
+
+        # Live Umbriel Outputs List
+        self.outputs_group = Adw.PreferencesGroup(
+            title="当前 Umbriel 显示输出",
+            description="支持设为 Sunshine 串流目标、临时开关输出或销毁虚拟显示器",
+        )
+        refresh_out_btn = Gtk.Button(label="刷新输出")
+        refresh_out_btn.set_valign(Gtk.Align.CENTER)
+        refresh_out_btn.connect("clicked", lambda *_: self.refresh_umbriel_outputs())
+        self.outputs_group.set_header_suffix(refresh_out_btn)
+        self._output_rows: list[Gtk.Widget] = []
+        out_placeholder = Adw.ActionRow(title="正在查询 Umbriel 输出列表…")
+        self.outputs_group.add(out_placeholder)
+        self._output_rows.append(out_placeholder)
+        page.add(self.outputs_group)
+
+        # Core Streaming, Encoding & Audio Config
         cfg_group = Adw.PreferencesGroup(
-            title="核心串流配置",
-            description="基于当前完整配置合并保存，不会覆盖其他高级参数（部分选项需重启服务生效）",
+            title="串流、编码与虚拟麦设置",
+            description="基于完整配置安全合并写入 /api/config（部分选项需重启服务生效）",
         )
         self.cfg_name_row = Adw.EntryRow(title="主机名称 (sunshine_name)")
+        self.cfg_output_row = Adw.EntryRow(title="目标显示器 (output_name，留空默认 / 填 stream 指定虚拟屏)")
         self.cfg_encoder_row = Adw.EntryRow(title="编码器 (encoder，留空自动 / nvenc)")
         self.cfg_capture_row = Adw.EntryRow(title="抓屏后端 (capture，留空自动 / wlr / portal)")
+
+        self.cfg_nvenc_preset_row = Adw.ComboRow(title="NVENC 质量预设 (nvenc_preset)")
+        self.cfg_nvenc_preset_row.set_model(Gtk.StringList.new(NVENC_PRESET_LABELS))
+        self.cfg_nvenc_preset_row.set_selected(3)  # P4
+
+        self.cfg_hevc_row = Adw.ComboRow(title="HEVC 编码模式 (hevc_mode)")
+        self.cfg_hevc_row.set_model(Gtk.StringList.new(CODEC_MODE_LABELS))
+
+        self.cfg_av1_row = Adw.ComboRow(title="AV1 编码模式 (av1_mode)")
+        self.cfg_av1_row.set_model(Gtk.StringList.new(CODEC_MODE_LABELS))
+
+        self.cfg_audio_sink_row = Adw.EntryRow(title="音频输出 Sink (audio_sink，留空自动 PipeWire)")
+        self.cfg_mic_row = Adw.ComboRow(title="客户端麦克风重定向 (microphone_redirect_backend)")
+        self.cfg_mic_row.set_model(Gtk.StringList.new(MIC_BACKEND_LABELS))
+
         self.cfg_upnp_row = Adw.SwitchRow(title="启用 UPnP 自动端口映射")
 
-        save_row = Adw.ActionRow(title="保存配置", subtitle="合并写入 Sunshine /api/config")
-        save_btn = Gtk.Button(label="保存")
+        save_row = Adw.ActionRow(title="保存串流配置", subtitle="合并写入 Sunshine /api/config")
+        save_btn = Gtk.Button(label="保存配置")
         save_btn.add_css_class("suggested-action")
         save_btn.set_valign(Gtk.Align.CENTER)
         save_btn.connect("clicked", lambda *_: self._on_save_config())
         save_row.add_suffix(save_btn)
 
-        cfg_group.add(self.cfg_name_row)
-        cfg_group.add(self.cfg_encoder_row)
-        cfg_group.add(self.cfg_capture_row)
-        cfg_group.add(self.cfg_upnp_row)
-        cfg_group.add(save_row)
+        for widget in (
+            self.cfg_name_row,
+            self.cfg_output_row,
+            self.cfg_encoder_row,
+            self.cfg_capture_row,
+            self.cfg_nvenc_preset_row,
+            self.cfg_hevc_row,
+            self.cfg_av1_row,
+            self.cfg_audio_sink_row,
+            self.cfg_mic_row,
+            self.cfg_upnp_row,
+            save_row,
+        ):
+            cfg_group.add(widget)
         page.add(cfg_group)
 
+        # Remaining Windows-only items clearly marked
         unavail_group = Adw.PreferencesGroup(
-            title="Windows 专属组件（Linux 暂不可用）",
-            description="以下 Foundation Panel 功能依赖 Windows 内核驱动或 Win32 API，当前以占位提示方式保留",
+            title="Windows 专属组件（Linux 无需或暂不支持）",
         )
         for title, sub in (
-            ("基地虚拟显示器 (ZakoVDD)", "Linux / Umbriel 请使用合成器原生虚拟输出替代"),
-            ("Vulkan HDR Bridge", "当前仅支持 Windows DXGI / Vulkan 互操作链路"),
-            ("RTSS 帧率同步 / MAT 实时调优", "依赖 Windows RTSS 与内核指标接口"),
+            ("Vulkan HDR Bridge", "仅 Windows DXGI / Vulkan 互操作链路使用"),
+            ("RTSS 帧率同步 / MAT 实时调优", "依赖 Windows RTSS 与内核指标接口；Linux 建议用 gamescope / MangoHud"),
             ("USB/IP 驱动与 ViGEmBus", "Linux 已通过内核 uinput / uhid 原生模拟手柄输入"),
         ):
             row = Adw.ActionRow(title=title, subtitle=sub)
-            badge = Gtk.Label(label="Linux 暂不支持")
+            badge = Gtk.Label(label="Windows 专属")
             badge.add_css_class("status-pill-off")
             badge.set_valign(Gtk.Align.CENTER)
             row.add_suffix(badge)
@@ -446,14 +619,20 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         return page
 
     # ------------------------------------------------------------------
-    # Page 4: Apps
+    # Page 4: Apps (Full CRUD)
     # ------------------------------------------------------------------
     def _build_apps_page(self) -> Gtk.Widget:
         page = Adw.PreferencesPage()
         self.apps_group = Adw.PreferencesGroup(
             title="已配置串流应用",
-            description="来自 Sunshine GET /api/apps；新增或编辑复杂启动命令可点击左下角打开完整 WebUI",
+            description="支持新增、编辑与删除应用，并可一键开启串流自动创建/销毁 Umbriel 虚拟屏",
         )
+        add_btn = Gtk.Button(label="新增应用")
+        add_btn.add_css_class("suggested-action")
+        add_btn.set_valign(Gtk.Align.CENTER)
+        add_btn.connect("clicked", lambda *_: self._show_app_editor(-1, None))
+        self.apps_group.set_header_suffix(add_btn)
+
         self._app_rows: list[Gtk.Widget] = []
         placeholder = Adw.ActionRow(title="正在加载应用列表…")
         self.apps_group.add(placeholder)
@@ -511,13 +690,75 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         return box
 
     # ------------------------------------------------------------------
-    # Data Refresh & Actions
+    # Data Refresh
     # ------------------------------------------------------------------
     def refresh_all(self) -> None:
-        _run_async(lambda: get_system_snapshot(self.port), self._on_snapshot_ready)
-        _run_async(self.api.get_config, self._on_config_ready)
-        _run_async(self.api.list_clients, self._on_clients_ready)
-        _run_async(self.api.list_apps, self._on_apps_ready)
+        self._run_bg(lambda: get_system_snapshot(self.port), self._on_snapshot_ready)
+        self._run_bg(self.api.get_config, self._on_config_ready)
+        self._run_bg(self.api.list_clients, self._on_clients_ready)
+        self._run_bg(self.api.list_apps, self._on_apps_ready)
+        self.refresh_umbriel_outputs()
+
+    def refresh_umbriel_outputs(self) -> None:
+        self._run_bg(umbriel.list_outputs, self._on_umbriel_outputs_ready)
+
+    def _on_umbriel_outputs_ready(
+        self, res: tuple[bool, list[umbriel.UmbrielOutput], str] | Exception
+    ) -> None:
+        for row in self._output_rows:
+            self.outputs_group.remove(row)
+        self._output_rows.clear()
+
+        if isinstance(res, Exception) or not res[0]:
+            err = str(res) if isinstance(res, Exception) else res[2]
+            row = Adw.ActionRow(title="未检测到运行中的 Umbriel 合成器", subtitle=err)
+            self.outputs_group.add(row)
+            self._output_rows.append(row)
+            return
+
+        outputs = res[1]
+        if not outputs:
+            row = Adw.ActionRow(title="当前无已连接输出")
+            self.outputs_group.add(row)
+            self._output_rows.append(row)
+            return
+
+        for out in outputs:
+            kind = "虚拟屏" if out.is_virtual else "物理屏"
+            state = "已启用" if out.enabled else "已禁用"
+            hdr = " · HDR" if out.hdr_active else ""
+            row = Adw.ActionRow(title=out.name, subtitle=f"{kind} · {out.mode_summary} · {state}{hdr}")
+
+            if out.is_virtual:
+                badge = Gtk.Label(label="虚拟屏")
+                badge.add_css_class("status-pill-accent")
+                badge.set_valign(Gtk.Align.CENTER)
+                row.add_suffix(badge)
+
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            btn_box.set_valign(Gtk.Align.CENTER)
+
+            use_btn = Gtk.Button(label="设为目标")
+            use_btn.set_tooltip_text("填入下方 output_name，保存配置后生效")
+            use_btn.connect("clicked", lambda _b, n=out.name: self._use_output_as_target(n))
+            btn_box.append(use_btn)
+
+            toggle_btn = Gtk.Button(label="禁用" if out.enabled else "启用")
+            toggle_btn.connect(
+                "clicked",
+                lambda _b, n=out.name, en=not out.enabled: self._on_toggle_output(n, en),
+            )
+            btn_box.append(toggle_btn)
+
+            if out.is_virtual:
+                del_btn = Gtk.Button(label="销毁")
+                del_btn.add_css_class("destructive-action")
+                del_btn.connect("clicked", lambda _b, n=out.name: self._on_destroy_virtual_output(n))
+                btn_box.append(del_btn)
+
+            row.add_suffix(btn_box)
+            self.outputs_group.add(row)
+            self._output_rows.append(row)
 
     def _on_snapshot_ready(self, snap: SystemSnapshot | Exception) -> None:
         if isinstance(snap, Exception):
@@ -560,15 +801,27 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
         self.auth_banner.set_revealed(False)
         self._config_cache = dict(res.data)
         self.cfg_name_row.set_text(str(res.data.get("sunshine_name", "")))
+        self.cfg_output_row.set_text(str(res.data.get("output_name", "")))
         self.cfg_encoder_row.set_text(str(res.data.get("encoder", "")))
         self.cfg_capture_row.set_text(str(res.data.get("capture", "")))
+        self.cfg_audio_sink_row.set_text(str(res.data.get("audio_sink", "")))
+
+        preset = _clamp_int(res.data.get("nvenc_preset", 4), 1, 7, 4)
+        self.cfg_nvenc_preset_row.set_selected(preset - 1)
+        self.cfg_hevc_row.set_selected(_clamp_int(res.data.get("hevc_mode", 0), 0, 3, 0))
+        self.cfg_av1_row.set_selected(_clamp_int(res.data.get("av1_mode", 0), 0, 3, 0))
+
+        mic_val = str(res.data.get("microphone_redirect_backend", "auto")).lower()
+        self.cfg_mic_row.set_selected(1 if mic_val == "disabled" else 0)
+
         upnp_val = str(res.data.get("upnp", "disabled")).lower()
         self.cfg_upnp_row.set_active(upnp_val in ("enabled", "true", "1"))
 
         enc = res.data.get("encoder") or "自动 (NVENC)"
         cap = res.data.get("capture") or "自动 (Wayland)"
-        self.card_gpu[2].set_label(f"编码器：{enc}")
-        self.card_display[2].set_label(f"抓屏后端：{cap}")
+        out_target = res.data.get("output_name") or "默认主屏"
+        self.card_gpu[2].set_label(f"编码器：{enc} · P{preset}")
+        self.card_display[2].set_label(f"抓屏：{cap} · 目标：{out_target}")
 
     def _on_clients_ready(self, res: ApiResult | Exception) -> None:
         for row in self._client_rows:
@@ -625,32 +878,111 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
 
         if isinstance(res, Exception) or not res.ok:
             need_auth = isinstance(res, ApiResult) and res.auth_required
-            msg = "请先登录 API 查看串流应用" if need_auth else "无法读取应用列表"
+            msg = "请先登录 API 管理串流应用" if need_auth else "无法读取应用列表"
             row = Adw.ActionRow(title=msg)
             self.apps_group.add(row)
             self._app_rows.append(row)
             return
 
-        apps = res.data.get("apps", []) if isinstance(res.data, dict) else []
-        if not apps:
-            row = Adw.ActionRow(title="暂无配置应用")
+        raw_apps = res.data.get("apps", []) if isinstance(res.data, dict) else []
+        self._apps_cache = [dict(a) for a in raw_apps if isinstance(a, dict)]
+
+        if not self._apps_cache:
+            row = Adw.ActionRow(title="暂无配置应用", subtitle="点击右上角「新增应用」添加")
             self.apps_group.add(row)
             self._app_rows.append(row)
             return
 
-        for app in apps:
-            if not isinstance(app, dict):
-                continue
+        for idx, app in enumerate(self._apps_cache):
             name = str(app.get("name") or "未命名应用")
             raw_cmd = app.get("cmd") or app.get("detached")
             if isinstance(raw_cmd, list):
                 cmd = ", ".join(str(x) for x in raw_cmd if x) or "桌面直通 / 默认命令"
             else:
                 cmd = str(raw_cmd) if raw_cmd else "桌面直通 / 默认命令"
+
+            has_umbriel_prep = self._has_umbriel_prep_cmd(app)
+            if has_umbriel_prep:
+                cmd = f"{cmd} · 自动 Umbriel 虚拟屏"
+
             row = Adw.ActionRow(title=name, subtitle=cmd)
+            btn_box = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+            btn_box.set_valign(Gtk.Align.CENTER)
+
+            edit_btn = Gtk.Button(label="编辑")
+            edit_btn.connect("clicked", lambda _b, i=idx, a=dict(app): self._show_app_editor(i, a))
+            btn_box.append(edit_btn)
+
+            del_btn = Gtk.Button(label="删除")
+            del_btn.add_css_class("destructive-action")
+            del_btn.connect("clicked", lambda _b, i=idx, n=name: self._confirm_delete_app(i, n))
+            btn_box.append(del_btn)
+
+            row.add_suffix(btn_box)
             self.apps_group.add(row)
             self._app_rows.append(row)
 
+    @staticmethod
+    def _has_umbriel_prep_cmd(app: dict[str, Any]) -> bool:
+        prep = app.get("prep-cmd")
+        if not isinstance(prep, list):
+            return False
+        return any(
+            isinstance(item, dict) and "umbriel output-create" in str(item.get("do", ""))
+            for item in prep
+        )
+
+    # ------------------------------------------------------------------
+    # Actions: Umbriel Virtual Displays
+    # ------------------------------------------------------------------
+    def _on_create_virtual_output(self) -> None:
+        name = self.vdd_name_row.get_text().strip() or "stream"
+        custom_mode = self.vdd_custom_mode_row.get_text().strip()
+        preset_idx = _selected_index(self.vdd_preset_row, len(umbriel.VIRTUAL_MODE_PRESETS), 3)
+        mode = custom_mode or umbriel.VIRTUAL_MODE_PRESETS[preset_idx]
+
+        def _done(res: tuple[bool, str] | Exception) -> None:
+            if isinstance(res, Exception):
+                self._toast(f"创建失败：{res}")
+            else:
+                ok, msg = res
+                self._toast(msg if ok else f"创建失败：{msg}")
+                if ok:
+                    self.refresh_umbriel_outputs()
+
+        self._run_bg(lambda: umbriel.create_virtual_output(name, mode), _done)
+
+    def _on_destroy_virtual_output(self, name: str) -> None:
+        def _done(res: tuple[bool, str] | Exception) -> None:
+            if isinstance(res, Exception):
+                self._toast(f"销毁失败：{res}")
+            else:
+                ok, msg = res
+                self._toast(msg if ok else f"销毁失败：{msg}")
+                if ok:
+                    self.refresh_umbriel_outputs()
+
+        self._run_bg(lambda: umbriel.destroy_virtual_output(name), _done)
+
+    def _on_toggle_output(self, name: str, enabled: bool) -> None:
+        def _done(res: tuple[bool, str] | Exception) -> None:
+            if isinstance(res, Exception):
+                self._toast(f"切换失败：{res}")
+            else:
+                ok, msg = res
+                self._toast(msg if ok else f"切换失败：{msg}")
+                if ok:
+                    self.refresh_umbriel_outputs()
+
+        self._run_bg(lambda: umbriel.set_output_enabled(name, enabled), _done)
+
+    def _use_output_as_target(self, name: str) -> None:
+        self.cfg_output_row.set_text(name)
+        self._toast(f"已填入目标显示器：{name}，点击下方「保存配置」生效")
+
+    # ------------------------------------------------------------------
+    # Actions: Service, PIN, Config, Apps CRUD
+    # ------------------------------------------------------------------
     def _on_service_action(self, action: str) -> None:
         self._toast(f"正在执行 {action}…")
 
@@ -661,13 +993,20 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
                 ok, msg = res
                 self._toast(msg if ok else f"操作失败：{msg}")
 
+            timeout_holder: list[int] = []
+
             def _delayed_refresh() -> bool:
-                self.refresh_all()
+                if timeout_holder:
+                    self._pending_timeouts.discard(timeout_holder[0])
+                if not self._closed:
+                    self.refresh_all()
                 return GLib.SOURCE_REMOVE
 
-            GLib.timeout_add(700, _delayed_refresh)
+            source_id = GLib.timeout_add(700, _delayed_refresh)
+            timeout_holder.append(source_id)
+            self._pending_timeouts.add(source_id)
 
-        _run_async(lambda: control_service(action), _done)
+        self._run_bg(lambda: control_service(action), _done)
 
     def _on_submit_pin(self) -> None:
         pin = self.pin_entry.get_text().strip()
@@ -689,7 +1028,7 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
                 err = res.data.get("error") if isinstance(res.data, dict) else None
                 self._toast(f"配对失败：{err or res.error or '请确认客户端正在等待配对'}")
 
-        _run_async(lambda: self.api.submit_pin(pin, name), _done)
+        self._run_bg(lambda: self.api.submit_pin(pin, name), _done)
 
     def _on_unpair_client(self, uuid: str, name: str) -> None:
         def _done(res: ApiResult | Exception) -> None:
@@ -704,17 +1043,27 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
                 err = res.data.get("error") if isinstance(res.data, dict) else None
                 self._toast(f"取消配对失败：{err or res.error or '未知错误'}")
 
-        _run_async(lambda: self.api.unpair_client(uuid), _done)
+        self._run_bg(lambda: self.api.unpair_client(uuid), _done)
 
     def _on_save_config(self) -> None:
         if not self._config_cache:
             self._toast("尚未加载到现有配置，请先登录并刷新后再保存，避免覆盖其他设置")
             return
 
+        nvenc_idx = _selected_index(self.cfg_nvenc_preset_row, len(NVENC_PRESET_LABELS), 3)
+        hevc_idx = _selected_index(self.cfg_hevc_row, len(CODEC_MODE_LABELS), 0)
+        av1_idx = _selected_index(self.cfg_av1_row, len(CODEC_MODE_LABELS), 0)
+        mic_idx = _selected_index(self.cfg_mic_row, len(MIC_BACKEND_VALUES), 0)
         updates = {
             "sunshine_name": self.cfg_name_row.get_text().strip(),
+            "output_name": self.cfg_output_row.get_text().strip(),
             "encoder": self.cfg_encoder_row.get_text().strip(),
             "capture": self.cfg_capture_row.get_text().strip(),
+            "nvenc_preset": str(nvenc_idx + 1),
+            "hevc_mode": str(hevc_idx),
+            "av1_mode": str(av1_idx),
+            "audio_sink": self.cfg_audio_sink_row.get_text().strip(),
+            "microphone_redirect_backend": MIC_BACKEND_VALUES[mic_idx],
             "upnp": "enabled" if self.cfg_upnp_row.get_active() else "disabled",
         }
         full_payload = merge_config_updates(self._config_cache, updates)
@@ -731,14 +1080,146 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
                 err = res.data.get("error") if isinstance(res.data, dict) else None
                 self._toast(f"保存失败：{err or res.error or '未知错误'}")
 
-        _run_async(lambda: self.api.save_config(full_payload), _done)
+        self._run_bg(lambda: self.api.save_config(full_payload), _done)
+
+    def _show_app_editor(self, index: int, existing: dict[str, Any] | None) -> None:
+        if not self.api.has_credentials and not self._apps_cache:
+            self._show_login_dialog()
+            return
+
+        is_new = index < 0 or existing is None
+        dialog = Adw.AlertDialog(
+            heading="新增串流应用" if is_new else f"编辑应用：{existing.get('name', '')}",
+            body="配置应用名称与启动命令；开启虚拟屏开关后，串流启动时将自动按客户端分辨率创建 Umbriel 虚拟屏，断开后自动销毁。",
+        )
+        form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        name_entry = Gtk.Entry(placeholder_text="应用名称（必填，如 Steam Big Picture）")
+        cmd_entry = Gtk.Entry(placeholder_text="启动命令（可选，留空为桌面直通）")
+        wd_entry = Gtk.Entry(placeholder_text="工作目录（可选）")
+        existing_vdd_name = umbriel.extract_prep_output_name(existing.get("prep-cmd") if existing else None)
+        fallback_vdd_name = (
+            existing_vdd_name
+            or self.cfg_output_row.get_text().strip()
+            or self.vdd_name_row.get_text().strip()
+            or "stream"
+        )
+        target_vdd_name = fallback_vdd_name if umbriel.NAME_RE.match(fallback_vdd_name) else "stream"
+        vdd_check = Gtk.CheckButton(label=f"串流时自动创建/销毁 Umbriel 虚拟屏 ({target_vdd_name})")
+
+        if existing:
+            name_entry.set_text(str(existing.get("name") or ""))
+            cmd_entry.set_text(str(existing.get("cmd") or ""))
+            wd_entry.set_text(str(existing.get("working-dir") or ""))
+            vdd_check.set_active(self._has_umbriel_prep_cmd(existing))
+
+        for w in (name_entry, cmd_entry, wd_entry, vdd_check):
+            form.append(w)
+        dialog.set_extra_child(form)
+
+        dialog.add_response("cancel", "取消")
+        dialog.add_response("save", "保存")
+        dialog.set_response_appearance("save", Adw.ResponseAppearance.SUGGESTED)
+        dialog.set_default_response("save")
+        dialog.set_close_response("cancel")
+
+        def _on_response(_d: Adw.AlertDialog, response: str) -> None:
+            if response != "save":
+                return
+            app_name = name_entry.get_text().strip()
+            if not app_name or len(app_name.encode("utf-8")) > 256:
+                self._toast("应用名称不能为空且 UTF-8 字节长度不能超过 256")
+                return
+
+            edit_app: dict[str, Any] = dict(existing) if existing else {}
+            edit_app["index"] = -1 if is_new else index
+            edit_app["name"] = app_name
+            cmd_val = cmd_entry.get_text().strip()
+            wd_val = wd_entry.get_text().strip()
+            if cmd_val:
+                edit_app["cmd"] = cmd_val
+            else:
+                edit_app.pop("cmd", None)
+            if wd_val:
+                edit_app["working-dir"] = wd_val
+            else:
+                edit_app.pop("working-dir", None)
+
+            prep_list = [
+                item
+                for item in (edit_app.get("prep-cmd") or [])
+                if isinstance(item, dict) and "umbriel output-create" not in str(item.get("do", ""))
+            ]
+            if vdd_check.get_active():
+                prep_list.insert(0, umbriel.make_sunshine_prep_cmd(target_vdd_name))
+            if prep_list:
+                edit_app["prep-cmd"] = prep_list
+            else:
+                edit_app.pop("prep-cmd", None)
+
+            def _save_with_fresh_apps() -> ApiResult:
+                latest = self.api.list_apps()
+                if not latest.ok:
+                    return latest
+                raw_latest = latest.data.get("apps", []) if isinstance(latest.data, dict) else []
+                fresh_apps = [dict(a) for a in raw_latest if isinstance(a, dict)]
+                if not is_new and index >= len(fresh_apps):
+                    return ApiResult(ok=False, status=0, error="应用列表已变更，请刷新后重试")
+                return self.api.save_app(fresh_apps, edit_app)
+
+            def _done(res: ApiResult | Exception) -> None:
+                if isinstance(res, Exception):
+                    self._toast(f"保存应用失败：{res}")
+                elif res.auth_required:
+                    self._show_login_dialog()
+                elif api_status_ok(res):
+                    self._toast(f"已保存应用：{app_name}")
+                    self.refresh_all()
+                else:
+                    err = res.data.get("error") if isinstance(res.data, dict) else None
+                    self._toast(f"保存应用失败：{err or res.error or '未知错误'}")
+
+            self._run_bg(_save_with_fresh_apps, _done)
+
+        dialog.connect("response", _on_response)
+        dialog.present(self)
+
+    def _confirm_delete_app(self, index: int, name: str) -> None:
+        dialog = Adw.AlertDialog(
+            heading=f"删除应用「{name}」？",
+            body="此操作会从 Sunshine 应用列表中移除该条目，不会卸载本机程序。",
+        )
+        dialog.add_response("cancel", "取消")
+        dialog.add_response("delete", "删除")
+        dialog.set_response_appearance("delete", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_close_response("cancel")
+
+        def _on_response(_d: Adw.AlertDialog, response: str) -> None:
+            if response != "delete":
+                return
+
+            def _done(res: ApiResult | Exception) -> None:
+                if isinstance(res, Exception):
+                    self._toast(f"删除失败：{res}")
+                elif res.auth_required:
+                    self._show_login_dialog()
+                elif api_status_ok(res):
+                    self._toast(f"已删除应用：{name}")
+                    self.refresh_all()
+                else:
+                    err = res.data.get("error") if isinstance(res.data, dict) else None
+                    self._toast(f"删除失败：{err or res.error or '未知错误'}")
+
+            self._run_bg(lambda: self.api.delete_app(index), _done)
+
+        dialog.connect("response", _on_response)
+        dialog.present(self)
 
     def refresh_logs(self) -> None:
         def _done(text: str | Exception) -> None:
             self._logs_full = str(text)
             self._apply_log_filter()
 
-        _run_async(lambda: read_service_logs(200), _done)
+        self._run_bg(lambda: read_service_logs(200), _done)
 
     def _apply_log_filter(self) -> None:
         needle = self.log_filter.get_text().strip().lower()
@@ -759,45 +1240,104 @@ class FoundationPanelWindow(Adw.ApplicationWindow):
             self._toast("已复制当前日志到剪贴板")
 
     # ------------------------------------------------------------------
-    # Login Dialog (in-memory only, never persisted in plaintext)
+    # Login / Logout Dialog (libsecret keyring optional)
     # ------------------------------------------------------------------
+    def _on_auth_button_clicked(self) -> None:
+        if not self._logged_in_user:
+            self._show_login_dialog()
+            return
+        dialog = Adw.AlertDialog(
+            heading=f"当前已登录：{self._logged_in_user}",
+            body="可以选择切换账号，或退出登录并清除系统密钥环中保存的凭据。",
+        )
+        dialog.add_response("cancel", "取消")
+        dialog.add_response("switch", "切换账号")
+        dialog.add_response("logout", "退出并清除凭据")
+        dialog.set_response_appearance("logout", Adw.ResponseAppearance.DESTRUCTIVE)
+        dialog.set_close_response("cancel")
+
+        def _on_resp(_d: Adw.AlertDialog, resp: str) -> None:
+            if resp == "switch":
+                self._show_login_dialog()
+            elif resp == "logout":
+                self.api.clear_credentials()
+                self._logged_in_user = ""
+                self.auth_btn.set_label("登录 API")
+                self._run_bg(lambda: keyring.clear_credentials(self.base_url), lambda *_: None)
+                self._toast("已退出登录并清除已保存凭据")
+                self.refresh_all()
+
+        dialog.connect("response", _on_resp)
+        dialog.present(self)
+
     def _show_login_dialog(self) -> None:
         dialog = Adw.AlertDialog(
             heading="登录 Foundation Sunshine",
-            body="输入你在 WebUI (https://localhost:47990) 设置的管理员账号密码，仅保存在当前进程内存中。",
+            body="输入你在 WebUI (https://localhost:47990) 设置的管理员账号密码。",
         )
         form = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         user_entry = Gtk.Entry(placeholder_text="用户名")
+        if self._logged_in_user:
+            user_entry.set_text(self._logged_in_user)
         pass_entry = Gtk.PasswordEntry(show_peek_icon=True)
         pass_entry.set_property("placeholder-text", "密码")
+        remember_check = Gtk.CheckButton(
+            label="记住密码（安全保存到系统密钥环 libsecret）"
+            if keyring.SECRET_AVAILABLE
+            else "当前环境未检测到 libsecret（凭据仅保存在本次运行内存中）"
+        )
+        remember_check.set_sensitive(keyring.SECRET_AVAILABLE)
+        remember_check.set_active(keyring.SECRET_AVAILABLE)
+
         form.append(user_entry)
         form.append(pass_entry)
+        form.append(remember_check)
         dialog.set_extra_child(form)
 
         dialog.add_response("cancel", "取消")
         dialog.add_response("login", "登录")
         dialog.set_response_appearance("login", Adw.ResponseAppearance.SUGGESTED)
         dialog.set_default_response("login")
+        dialog.set_close_response("cancel")
 
         def _on_response(_d: Adw.AlertDialog, response: str) -> None:
             if response != "login":
                 return
             user = user_entry.get_text().strip()
             pwd = pass_entry.get_text()
+            save_to_keyring = remember_check.get_active() and keyring.SECRET_AVAILABLE
             if not user or not pwd:
                 self._toast("用户名和密码不能为空")
                 return
 
-            def _done(res: ApiResult | Exception) -> None:
-                if isinstance(res, Exception) or not res.ok:
+            def _do_login() -> tuple[ApiResult, bool]:
+                res = self.api.login(user, pwd)
+                saved_ok = False
+                if res.ok and save_to_keyring:
+                    saved_ok = keyring.save_credentials(self.base_url, user, pwd)
+                return res, saved_ok
+
+            def _done(outcome: tuple[ApiResult, bool] | Exception) -> None:
+                if isinstance(outcome, Exception):
+                    self._toast("登录失败，请检查账号密码或先在 WebUI 完成首次初始化")
+                    return
+                res, saved_ok = outcome
+                if not res.ok:
                     self._toast("登录失败，请检查账号密码或先在 WebUI 完成首次初始化")
                 else:
+                    self._logged_in_user = user
                     self.auth_btn.set_label(f"已登录 ({user})")
                     self.auth_banner.set_revealed(False)
-                    self._toast("登录成功")
+                    if save_to_keyring and saved_ok:
+                        suffix = "（已写入系统密钥环）"
+                    elif save_to_keyring and not saved_ok:
+                        suffix = "（密钥环不可用，仅本次运行有效）"
+                    else:
+                        suffix = ""
+                    self._toast(f"登录成功{suffix}")
                     self.refresh_all()
 
-            _run_async(lambda: self.api.login(user, pwd), _done)
+            self._run_bg(_do_login, _done)
 
         dialog.connect("response", _on_response)
         dialog.present(self)
