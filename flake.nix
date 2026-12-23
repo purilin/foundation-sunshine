@@ -99,7 +99,10 @@
         root = ./.;
         fileset = fs.difference ./. (
           fs.unions (
-            map fs.maybeMissing [
+            [
+              (fs.difference ./src_assets/common/assets/web ./src_assets/common/assets/web/public/images)
+            ]
+            ++ map fs.maybeMissing [
               ./.github
               ./docs
               ./gamebar-widget

@@ -67,7 +67,7 @@
   xdg-utils,
   cudaSupport ? true,
   cudaPackages ? { },
-  # Turing -> Blackwell; override via `.override { cudaArchitectures = [ "89" ]; }` if desired.
+  # Turing -> Hopper; override via `.override { cudaArchitectures = [ "89" ]; }` (or `["120"]` for RTX 50) if desired.
   cudaArchitectures ? [
     "75"
     "80"

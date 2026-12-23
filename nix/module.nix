@@ -194,7 +194,8 @@ in
 
     security.wrappers.foundation-sunshine = lib.mkIf needsWrapper {
       owner = "root";
-      group = "root";
+      group = if cfg.users != [ ] then "video" else "root";
+      permissions = if cfg.users != [ ] then "0550" else "0555";
       capabilities = wrapperCaps;
       source = wrapperSource;
     };
@@ -231,6 +232,10 @@ in
         "pipewire.service"
         "pipewire-pulse.service"
       ];
+      unitConfig = {
+        StartLimitIntervalSec = 60;
+        StartLimitBurst = 5;
+      };
       serviceConfig = {
         ExecStart = sunshineBin;
         Restart = "on-failure";

@@ -28,6 +28,14 @@ stdenvNoCC.mkDerivation {
 
     DEFAULT_URL=${lib.escapeShellArg url}
     URL="''${SUNSHINE_WEBUI_URL:-$DEFAULT_URL}"
+    case "$URL" in
+      http://*|https://*) ;;
+      *)
+        printf 'foundation-sunshine-webui: refusing non-HTTP(S) URL: %s\n' "$URL" >&2
+        exit 1
+        ;;
+    esac
+
     FALLBACK_PATH="${lib.makeBinPath [ coreutils xdg-utils ]}"
     PATH="''${PATH:+''${PATH}:}''${FALLBACK_PATH}"
     export PATH
@@ -42,15 +50,16 @@ stdenvNoCC.mkDerivation {
     WAIT_FOR_PORT=0
     if command -v systemctl >/dev/null 2>&1; then
       if ! systemctl --user is-active --quiet foundation-sunshine.service 2>/dev/null; then
-        systemctl --user start foundation-sunshine.service >/dev/null 2>&1 || true
-        WAIT_FOR_PORT=1
+        if systemctl --user start foundation-sunshine.service >/dev/null 2>&1; then
+          WAIT_FOR_PORT=1
+        fi
       fi
     fi
 
     # Bounded readiness wait (~8s) when we just started the service, avoiding ERR_CONNECTION_REFUSED.
     if [ "$WAIT_FOR_PORT" -eq 1 ]; then
       port="''${URL##*:}"
-      port="''${port%%/*}"
+      port="''${port%%[/?#]*}"
       case "$port" in
         *[!0-9]*|"") port=47990 ;;
       esac
@@ -81,7 +90,14 @@ stdenvNoCC.mkDerivation {
     do
       [ -n "$candidate" ] || continue
       if browser_bin="$(command -v "$candidate" 2>/dev/null)"; then
-        exec "$browser_bin" "--app=$URL" "--class=foundation-sunshine-webui" "--ozone-platform-hint=auto" "$@"
+        case "$(basename "$browser_bin")" in
+          *chrome*|*chromium*|*brave*|*edge*)
+            exec "$browser_bin" "--app=$URL" "--class=foundation-sunshine-webui" "--ozone-platform-hint=auto" "$@"
+            ;;
+          *)
+            exec "$browser_bin" "$URL" "$@"
+            ;;
+        esac
       fi
     done
 
@@ -91,7 +107,7 @@ stdenvNoCC.mkDerivation {
 
     cp "${icon}" "$out/share/icons/hicolor/scalable/apps/foundation-sunshine-webui.svg"
 
-    cat > "$out/share/applications/foundation-sunshine-webui.desktop" <<'DESKTOP_EOF'
+    cat > "$out/share/applications/foundation-sunshine-webui.desktop" <<DESKTOP_EOF
     [Desktop Entry]
     Type=Application
     Version=1.0
@@ -101,7 +117,7 @@ stdenvNoCC.mkDerivation {
     GenericName[zh_CN]=串流网页控制台
     Comment=Open Foundation Sunshine WebUI in Chrome app mode
     Comment[zh_CN]=在 Chrome 独立应用窗口中打开 Foundation Sunshine 控制台
-    Exec=foundation-sunshine-webui
+    Exec=$out/bin/foundation-sunshine-webui
     Icon=foundation-sunshine-webui
     Terminal=false
     Categories=AudioVideo;Network;RemoteAccess;
@@ -117,7 +133,7 @@ stdenvNoCC.mkDerivation {
     [Desktop Action OpenInBrowser]
     Name=Open in Default Browser
     Name[zh_CN]=在默认浏览器中打开
-    Exec=foundation-sunshine-webui --open-default
+    Exec=$out/bin/foundation-sunshine-webui --open-default
     DESKTOP_EOF
 
     runHook postInstall

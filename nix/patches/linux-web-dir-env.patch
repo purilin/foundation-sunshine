@@ -16,16 +16,19 @@ index 2a8fbe4..4089864 100644
      }
  
 diff --git a/src/confighttp.h b/src/confighttp.h
-index 43ca8d1..0d2d196 100644
+index 43ca8d1..77c4026 100644
 --- a/src/confighttp.h
 +++ b/src/confighttp.h
-@@ -4,10 +4,38 @@
+@@ -4,10 +4,44 @@
   */
  #pragma once
  
 +#include <cstdlib>
 +#include <filesystem>
 +#include <string>
++#if defined(__linux__)
++  #include <sys/auxv.h>
++#endif
 +
  // Also used by the tray icon asset paths.
  #define WEB_DIR SUNSHINE_ASSETS_DIR "/web/"
@@ -36,16 +39,19 @@ index 43ca8d1..0d2d196 100644
 +    static const std::string dir = []() {
 +      std::string value { WEB_DIR };
 +      if (const char *env = std::getenv("SUNSHINE_WEB_DIR"); env && env[0] == '/') {
-+        const std::filesystem::path candidate { env };
-+        bool has_parent_ref = false;
-+        for (const auto &part : candidate) {
-+          if (part == "..") {
-+            has_parent_ref = true;
-+            break;
++        std::error_code ec;
++        const auto canonical_path = std::filesystem::canonical(std::filesystem::path { env }, ec);
++        if (!ec && std::filesystem::is_directory(canonical_path, ec) && !ec) {
++          const std::string resolved = canonical_path.string();
++#if defined(__linux__)
++          const bool at_secure = getauxval(AT_SECURE) != 0;
++          const bool trusted = !at_secure || resolved.starts_with("/nix/store/");
++#else
++          const bool trusted = true;
++#endif
++          if (trusted) {
++            value = resolved;
 +          }
-+        }
-+        if (!has_parent_ref) {
-+          value = env;
 +        }
 +      }
 +      if (!value.empty() && value.back() != '/') {

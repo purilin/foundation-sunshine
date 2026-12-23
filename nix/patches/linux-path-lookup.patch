@@ -1,21 +1,46 @@
 diff --git a/src/platform/linux/compositor_output.cpp b/src/platform/linux/compositor_output.cpp
-index 6289183..01f5cf0 100644
+index 6289183..9c2b797 100644
 --- a/src/platform/linux/compositor_output.cpp
 +++ b/src/platform/linux/compositor_output.cpp
-@@ -16,6 +16,25 @@ namespace platf::compositor_output {
+@@ -5,6 +5,9 @@
+ #include "compositor_output.h"
  
+ #include <cstdlib>
++#include <string>
++#include <string_view>
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ namespace platf::compositor_output {
+@@ -14,10 +17,42 @@ namespace platf::compositor_output {
+     return socket && *socket;
+   }
+ 
++  namespace {
++    bool
++    is_executable_file(const std::string &path) {
++      struct stat st {};
++      return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(path.c_str(), X_OK) == 0;
++    }
++  }  // namespace
++
    bool
    tool_available(const char *name) {
++    if (!name || !*name) {
++      return false;
++    }
 +    if (const char *path_env = ::getenv("PATH"); path_env && *path_env) {
 +      std::string_view remaining { path_env };
 +      while (!remaining.empty()) {
 +        const auto sep = remaining.find(':');
 +        const auto dir = sep == std::string_view::npos ? remaining : remaining.substr(0, sep);
-+        if (!dir.empty()) {
++        if (!dir.empty() && dir.front() == '/') {
 +          std::string candidate { dir };
-+          candidate += "/";
++          if (candidate.back() != '/') {
++            candidate.push_back('/');
++          }
 +          candidate += name;
-+          if (::access(candidate.c_str(), X_OK) == 0) {
++          if (is_executable_file(candidate)) {
 +            return true;
 +          }
 +        }
@@ -26,25 +51,43 @@ index 6289183..01f5cf0 100644
 +      }
 +    }
      for (const char *dir : { "/usr/bin", "/usr/local/bin", "/bin" }) {
-       if (::access((std::string { dir } + "/" + name).c_str(), X_OK) == 0) {
+-      if (::access((std::string { dir } + "/" + name).c_str(), X_OK) == 0) {
++      if (is_executable_file(std::string { dir } + "/" + name)) {
          return true;
+       }
+     }
 diff --git a/src/platform/linux/wlr_randr.cpp b/src/platform/linux/wlr_randr.cpp
-index 1959ed2..14d64c8 100644
+index 1959ed2..0cf4039 100644
 --- a/src/platform/linux/wlr_randr.cpp
 +++ b/src/platform/linux/wlr_randr.cpp
-@@ -188,6 +188,24 @@ namespace platf::wlr_randr {
+@@ -11,6 +11,7 @@
+ #include <cstring>
+ #include <string_view>
+ 
++#include <sys/stat.h>
+ #include <unistd.h>
+ 
+ #include "src/display_device/vdd_utils.h"
+@@ -188,8 +189,33 @@ namespace platf::wlr_randr {
  
    bool
    available() {
++    const auto is_exec_file = [](const std::string &path) {
++      struct stat st {};
++      return ::stat(path.c_str(), &st) == 0 && S_ISREG(st.st_mode) && ::access(path.c_str(), X_OK) == 0;
++    };
 +    if (const char *path_env = ::getenv("PATH"); path_env && *path_env) {
 +      std::string_view remaining { path_env };
 +      while (!remaining.empty()) {
 +        const auto sep = remaining.find(':');
 +        const auto dir = sep == std::string_view::npos ? remaining : remaining.substr(0, sep);
-+        if (!dir.empty()) {
++        if (!dir.empty() && dir.front() == '/') {
 +          std::string candidate { dir };
-+          candidate += "/wlr-randr";
-+          if (::access(candidate.c_str(), X_OK) == 0) {
++          if (candidate.back() != '/') {
++            candidate.push_back('/');
++          }
++          candidate += "wlr-randr";
++          if (is_exec_file(candidate)) {
 +            return true;
 +          }
 +        }
@@ -55,5 +98,8 @@ index 1959ed2..14d64c8 100644
 +      }
 +    }
      for (const char *dir : { "/usr/bin", "/usr/local/bin", "/bin" }) {
-       if (::access((std::string { dir } + "/wlr-randr").c_str(), X_OK) == 0) {
+-      if (::access((std::string { dir } + "/wlr-randr").c_str(), X_OK) == 0) {
++      if (is_exec_file(std::string { dir } + "/wlr-randr")) {
          return true;
+       }
+     }
