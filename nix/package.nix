@@ -4,6 +4,7 @@
   callPackage,
   src,
   foundation-ui,
+  submodules ? { },
   rev ? "dirty",
   lastModifiedDate ? "19700101",
   autoPatchelfHook,
@@ -100,6 +101,29 @@ stdenv'.mkDerivation (finalAttrs: {
 
   __structuredAttrs = true;
   strictDeps = true;
+
+  # Stage Linux-required submodules supplied via flake inputs so `github:` consumers
+  # never need `?submodules=1` in their flake URL.
+  postUnpack = lib.optionalString (submodules != { }) ''
+    stageSubmodule() {
+      local srcPath="$1"
+      local dstPath="$sourceRoot/$2"
+      rm -rf "$dstPath"
+      mkdir -p "$(dirname "$dstPath")"
+      cp -r --no-preserve=mode,ownership "$srcPath" "$dstPath"
+    }
+
+    stageSubmodule ${submodules.build-deps} third-party/build-deps
+    stageSubmodule ${submodules.inputtino} third-party/inputtino
+    stageSubmodule ${submodules.moonlight-audio-haptics} third-party/moonlight-audio-haptics
+    stageSubmodule ${submodules.moonlight-common-c} third-party/moonlight-common-c
+    stageSubmodule ${submodules.enet} third-party/moonlight-common-c/enet
+    stageSubmodule ${submodules.nanors} third-party/nanors
+    stageSubmodule ${submodules.nvenc-headers} third-party/nvenc-headers/1301
+    stageSubmodule ${submodules.tray} third-party/tray
+    stageSubmodule ${submodules.wayland-protocols} third-party/wayland-protocols
+    stageSubmodule ${submodules.wlr-protocols} third-party/wlr-protocols
+  '';
 
   patches = [
     ./patches/linux-path-lookup.patch

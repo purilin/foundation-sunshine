@@ -15,7 +15,7 @@ jobs:
       - uses: actions/checkout@v4
       - uses: DeterminateSystems/nix-installer-action@v17
       - name: Run verification gates & Nix/Shell/YAML linters
-        run: nix develop "git+file://$PWD?submodules=0" --command bash scripts/verify-nixos-port.sh
+        run: nix develop . --command bash scripts/verify-nixos-port.sh
 
   nix-eval-and-ui:
     name: Gate 4A (Nix Flake Eval + WebUI Build)
@@ -23,18 +23,16 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - name: Free runner disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
           df -h
       - uses: DeterminateSystems/nix-installer-action@v17
       - uses: DeterminateSystems/magic-nix-cache-action@v11
-      - name: Evaluate flake (with submodules)
-        run: nix flake check --no-build "git+file://$PWD?submodules=1"
+      - name: Evaluate flake
+        run: nix flake check --no-build .
       - name: Build Foundation Sunshine WebUI derivation
-        run: nix build "git+file://$PWD?submodules=1#foundation-sunshine-nocuda.ui" --print-build-logs
+        run: nix build .#foundation-sunshine-nocuda.ui --print-build-logs
 
   nix-build-linux:
     name: Gate 4B (Nix Linux Wayland Build Smoke)
@@ -42,8 +40,6 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-        with:
-          submodules: recursive
       - name: Free runner disk space
         run: |
           sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
@@ -51,7 +47,7 @@ jobs:
       - uses: DeterminateSystems/nix-installer-action@v17
       - uses: DeterminateSystems/magic-nix-cache-action@v11
       - name: Build Foundation Sunshine (Linux Wayland, no-CUDA CI smoke)
-        run: nix build "git+file://$PWD?submodules=1#foundation-sunshine-nocuda" --print-build-logs
+        run: nix build .#foundation-sunshine-nocuda --print-build-logs
       - name: Verify output binary, dynamic links, and WebUI assets
         run: |
           test -x result/bin/sunshine

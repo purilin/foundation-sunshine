@@ -4,8 +4,9 @@
 
 ## 已包含的修复与特性
 
-1. **零手工 Hash 前端构建 (`nix/ui.nix`)**：
-   - 使用 `pkgs.importNpmLock` + `importNpmLock.buildNodeModules` 直接从 `package-lock.json` 解析依赖，**无需维护 `npmDepsHash`**。
+1. **纯净 Flake 接入（零 `?submodules=1`、零手工 `npmDepsHash`）**：
+   - 将 Linux 构建所需的 10 个子模块固定为 `flake.nix` 的 `inputs` 并在 `postUnpack` 注入，消费者直接写 `github:purilin/foundation-sunshine/nixos-wayland` 即可。
+   - `nix/ui.nix` 使用 `pkgs.importNpmLock` + `importNpmLock.buildNodeModules` 直接从 `package-lock.json` 解析前端依赖，**无需手工算 Hash**。
 2. **WebUI 不可用状态占位（零无效轮询）**：`nix/patches/webui-linux-unavailable.patch`
    - 在 `WebShell.vue` 中向 Linux 侧边栏开放「HDR」「基地虚拟显示器」入口。
    - 在 `Display.vue` 中改用 `v-if="platform === 'windows'"` + `v-else` 静态占位横幅，避免挂载 Windows 组件触发 `/api/vdd/status` 与 `/api/vulkan-hdr-bridge` 报错。
@@ -22,14 +23,14 @@
 ## 直接试构建
 
 ```bash
-nix build "git+https://github.com/purilin/foundation-sunshine.git?ref=nixos-wayland&submodules=1#default"
+nix build github:purilin/foundation-sunshine/nixos-wayland
 ```
 
 ## 直接接入 `/etc/nixos/flake.nix`
 
 ```nix
 inputs = {
-  foundation-sunshine.url = "git+https://github.com/purilin/foundation-sunshine.git?ref=nixos-wayland&submodules=1";
+  foundation-sunshine.url = "github:purilin/foundation-sunshine/nixos-wayland";
 };
 ```
 
