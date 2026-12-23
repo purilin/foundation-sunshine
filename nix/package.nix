@@ -3,10 +3,11 @@
   stdenv,
   callPackage,
   src,
+  uiSrc ? src,
   foundation-ui,
   submodules ? { },
-  rev ? "dirty",
-  lastModifiedDate ? "19700101",
+  rev ? "nixos-wayland",
+  version ? "0-unstable",
   autoPatchelfHook,
   autoAddDriverRunpath,
   makeWrapper,
@@ -78,19 +79,9 @@
 let
   stdenv' = if cudaSupport then cudaPackages.backendStdenv else stdenv;
 
-  mkDate =
-    d:
-    lib.concatStringsSep "-" [
-      (builtins.substring 0 4 d)
-      (builtins.substring 4 2 d)
-      (builtins.substring 6 2 d)
-    ];
-
-  version = "0-unstable-${mkDate lastModifiedDate}";
-
   ui = callPackage ./ui.nix {
+    src = uiSrc;
     inherit
-      src
       version
       foundation-ui
       enableLinuxUiUnavailablePatch
@@ -131,9 +122,6 @@ stdenv'.mkDerivation (finalAttrs: {
     ./patches/linux-path-lookup.patch
     ./patches/cuda-cstdint.patch
     ./patches/nvenc-linux-version-check.patch
-  ]
-  ++ lib.optionals enableLinuxUiUnavailablePatch [
-    ./patches/webui-linux-unavailable.patch
   ];
 
   postPatch = ''

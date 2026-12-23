@@ -54,6 +54,7 @@ inputs = {
     enableWebUILauncher = true; # 默认 true，安装 Chrome 独立窗口 .desktop 入口
     autoStart = true;
     capSysAdmin = true;         # 默认 true，Umbriel 走 KMS 抓屏必需
+    # cudaArchitectures = [ "89" ]; # 可选：填本机显卡 SM 架构（30系=86 / 40系=89 / 50系=120）大幅缩短编译时间
     openFirewall = true;
     openWebUI = false;          # 默认仅本机访问 https://localhost:47990
     users = [ "purilin" ];

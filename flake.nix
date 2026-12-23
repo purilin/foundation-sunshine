@@ -70,6 +70,7 @@
     }:
     let
       inherit (nixpkgs) lib;
+      fs = lib.fileset;
       systems = [
         "x86_64-linux"
         "aarch64-linux"
@@ -82,13 +83,40 @@
           inherit system;
           config.allowUnfree = true;
         };
-      rev = self.shortRev or self.dirtyShortRev or "dirty";
-      lastModifiedDate = self.lastModifiedDate or "19700101";
-      pkgVersion = "0-unstable-${lib.concatStringsSep "-" [
-        (builtins.substring 0 4 lastModifiedDate)
-        (builtins.substring 4 2 lastModifiedDate)
-        (builtins.substring 6 2 lastModifiedDate)
-      ]}";
+
+      # Narrow filesets so editing README-NIXOS.md, nix/module.nix, nix/webui-launcher.nix,
+      # or flake.nix NEVER invalidates the heavy C++/CUDA or Vite WebUI build cache.
+      uiSrc = fs.toSource {
+        root = ./.;
+        fileset = fs.unions [
+          ./package.json
+          ./scripts/vite
+          ./src_assets/common/assets/web
+        ];
+      };
+
+      cppSrc = fs.toSource {
+        root = ./.;
+        fileset = fs.difference ./. (
+          fs.unions (
+            map fs.maybeMissing [
+              ./.github
+              ./docs
+              ./gamebar-widget
+              ./nix
+              ./tests
+              ./flake.nix
+              ./flake.lock
+              ./AGENTS.md
+              ./LINUX_MIGRATION_REPORT.md
+              ./LINUX_PORT_GAPS.md
+              ./README.md
+              ./README-NIXOS.md
+              ./package-lock.json
+            ]
+          )
+        );
+      };
 
       submodules = {
         build-deps = sub-build-deps;
@@ -106,28 +134,24 @@
     {
       overlays.default = final: _prev: {
         foundation-sunshine-nocuda = final.callPackage ./nix/package.nix {
-          src = self;
+          src = cppSrc;
           inherit
+            uiSrc
             foundation-ui
             submodules
-            rev
-            lastModifiedDate
             ;
           cudaSupport = false;
         };
         foundation-sunshine = final.callPackage ./nix/package.nix {
-          src = self;
+          src = cppSrc;
           inherit
+            uiSrc
             foundation-ui
             submodules
-            rev
-            lastModifiedDate
             ;
           cudaSupport = final.config.cudaSupport or final.stdenv.hostPlatform.isx86_64;
         };
-        foundation-sunshine-webui = final.callPackage ./nix/webui-launcher.nix {
-          version = pkgVersion;
-        };
+        foundation-sunshine-webui = final.callPackage ./nix/webui-launcher.nix { };
       };
 
       packages = forAllSystems (
@@ -137,18 +161,15 @@
         in
         {
           foundation-sunshine-nocuda = pkgs.callPackage ./nix/package.nix {
-            src = self;
+            src = cppSrc;
             inherit
+              uiSrc
               foundation-ui
               submodules
-              rev
-              lastModifiedDate
               ;
             cudaSupport = false;
           };
-          foundation-sunshine-webui = pkgs.callPackage ./nix/webui-launcher.nix {
-            version = pkgVersion;
-          };
+          foundation-sunshine-webui = pkgs.callPackage ./nix/webui-launcher.nix { };
           default =
             if system == "x86_64-linux" then
               self.packages.${system}.foundation-sunshine
@@ -157,12 +178,11 @@
         }
         // lib.optionalAttrs (system == "x86_64-linux") {
           foundation-sunshine = (pkgsUnfreeFor system).callPackage ./nix/package.nix {
-            src = self;
+            src = cppSrc;
             inherit
+              uiSrc
               foundation-ui
               submodules
-              rev
-              lastModifiedDate
               ;
             cudaSupport = true;
           };

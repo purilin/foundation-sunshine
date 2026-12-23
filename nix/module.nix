@@ -6,7 +6,12 @@
 }:
 let
   cfg = config.services.foundation-sunshine;
-  pkg = cfg.package;
+  basePkg = cfg.package;
+  pkg =
+    if cfg.cudaArchitectures != null && (basePkg.cudaSupport or false) then
+      basePkg.override { inherit (cfg) cudaArchitectures; }
+    else
+      basePkg;
   usingNvidia = lib.elem "nvidia" config.services.xserver.videoDrivers;
   # When capSysAdmin = true, point security.wrappers at the real ELF binary (.sunshine-wrapped),
   # because Linux ignores file capabilities on `#!` shell scripts created by wrapProgram.
@@ -17,6 +22,17 @@ let
       lib.getExe pkg;
 in
 {
+  imports = [
+    (lib.mkRemovedOptionModule
+      [ "services" "foundation-sunshine" "enablePanel" ]
+      "The GTK4 panel was replaced by `services.foundation-sunshine.enableWebUILauncher` (lightweight Chrome app-mode WebUI launcher)."
+    )
+    (lib.mkRemovedOptionModule
+      [ "services" "foundation-sunshine" "panelPackage" ]
+      "The GTK4 panel was replaced by `services.foundation-sunshine.webUILauncherPackage`."
+    )
+  ];
+
   options.services.foundation-sunshine = {
     enable = lib.mkEnableOption "Foundation Sunshine game streaming host (Wayland + NVIDIA)";
 
@@ -27,6 +43,17 @@ in
       description = ''
         Foundation Sunshine package to use. Add `foundation-sunshine.overlays.default`
         to `nixpkgs.overlays` or set this option explicitly.
+      '';
+    };
+
+    cudaArchitectures = lib.mkOption {
+      type = lib.types.nullOr (lib.types.listOf lib.types.str);
+      default = null;
+      example = [ "89" ];
+      description = ''
+        Optional list of NVIDIA CUDA SM architectures to compile for (e.g. `["86"]` for RTX 30,
+        `["89"]` for RTX 40, `["120"]` for RTX 50). Setting this to your single GPU architecture
+        significantly reduces CUDA compilation time compared to the multi-arch default.
       '';
     };
 
