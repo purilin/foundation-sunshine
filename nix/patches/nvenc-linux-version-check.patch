@@ -1,0 +1,17 @@
+--- a/src/nvenc/linux/nvenc_cuda.cpp
++++ b/src/nvenc/linux/nvenc_cuda.cpp
+@@ -83,10 +83,13 @@
+       BOOST_LOG(error) << "NvEnc: failed to query the driver's NVENC API version";
+       return false;
+     }
+-    if (driver_api_version < NVENCAPI_VERSION) {
++    const std::uint32_t driver_major = driver_api_version >> 4U;
++    const std::uint32_t driver_minor = driver_api_version & 0x0FU;
++    if (driver_major < NVENCAPI_MAJOR_VERSION ||
++        (driver_major == NVENCAPI_MAJOR_VERSION && driver_minor < NVENCAPI_MINOR_VERSION)) {
+       BOOST_LOG(error) << "NvEnc: the driver only supports NVENC API "
+-                       << driver_api_version / 100 << '.' << driver_api_version % 100
++                       << driver_major << '.' << driver_minor
+                        << ", this build needs " << NVENCAPI_MAJOR_VERSION << '.' << NVENCAPI_MINOR_VERSION;
+       return false;
+     }

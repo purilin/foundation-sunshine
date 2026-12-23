@@ -129,6 +129,7 @@ stdenv'.mkDerivation (finalAttrs: {
   patches = [
     ./patches/linux-path-lookup.patch
     ./patches/cuda-cstdint.patch
+    ./patches/nvenc-linux-version-check.patch
   ]
   ++ lib.optionals enableLinuxUiUnavailablePatch [
     ./patches/webui-linux-unavailable.patch

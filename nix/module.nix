@@ -155,6 +155,7 @@ in
 
     systemd.user.services.foundation-sunshine = {
       description = "Foundation Sunshine self-hosted game stream host";
+      path = [ pkgs.wlr-randr ];
       wantedBy = lib.optionals cfg.autoStart [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
       after = [
