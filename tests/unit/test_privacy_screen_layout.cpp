@@ -1,6 +1,5 @@
 #include <gtest/gtest.h>
 
-#include "src/display_device/artwork_display.h"
 #include "src/platform/windows/privacy_screen_layout.h"
 #ifdef _WIN32
   #include "src/platform/windows/privacy_screen_input.h"
@@ -9,30 +8,6 @@
 namespace platf::privacy_screen::detail {
   namespace {
 #ifdef _WIN32
-    TEST(PrivacyInput, RejectsAnyUnprotectedLocalDigitizer) {
-      for (bool touch : { false, true }) {
-        for (bool pen : { false, true }) {
-          const pointer_redirections_t routes { touch, pen };
-          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_TOUCH), touch);
-          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_INTEGRATED_PEN), pen);
-          EXPECT_EQ(routes.covers(POINTER_DEVICE_TYPE_EXTERNAL_PEN), pen);
-          EXPECT_TRUE(routes.covers(POINTER_DEVICE_TYPE_TOUCH_PAD));
-          EXPECT_FALSE(routes.covers(POINTER_DEVICE_TYPE_MAX));
-        }
-      }
-    }
-
-    TEST(PrivacyInput, OnlyExemptsTheExactWindowsVirtualTouchDevice) {
-      constexpr auto name = L"\\??\\VIRTUAL_DIGITIZER";
-      EXPECT_TRUE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, name));
-      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_EXTERNAL_PEN, name));
-      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_INTEGRATED_PEN, name));
-      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_MAX, name));
-      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L""));
-      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L"VIRTUAL_DIGITIZER"));
-      EXPECT_FALSE(is_virtual_touch(POINTER_DEVICE_TYPE_TOUCH, L"\\??\\VIRTUAL_DIGITIZER_2"));
-    }
-
     TEST(PrivacyInput, ReleasesExistingPressesOnceAndPreservesInjectedInput) {
       held_inputs_t held;
       held.snapshot([](unsigned vk) { return vk == VK_LSHIFT || vk == VK_LBUTTON || vk == VK_XBUTTON2; });
@@ -51,21 +26,24 @@ namespace platf::privacy_screen::detail {
 
 #endif
 
-    TEST(PrivacyScreenLayout, ArtworkUsesPhysicalOutputsOnly) {
-      using namespace display_device;
-      device_info_map_t devices;
-      devices["vdd"] = { "virtual", "Zako HDR", device_state_e::primary, hdr_state_e::disabled, false };
-      EXPECT_TRUE(select_artwork_display(devices, "").empty());
-      devices["secondary"] = { "physical", "Monitor", device_state_e::active, hdr_state_e::disabled, true };
-      EXPECT_EQ(select_artwork_display(devices, ""), "secondary");
-      EXPECT_TRUE(select_artwork_display(devices, "vdd").empty());
-      EXPECT_TRUE(select_artwork_display(devices, "disconnected").empty());
-      devices["primary"] = { "physical2", "Monitor", device_state_e::primary, hdr_state_e::disabled, true };
-      EXPECT_EQ(select_artwork_display(devices, ""), "primary");
-      EXPECT_EQ(select_artwork_display(devices, "secondary"), "secondary");
+    constexpr bounds_t vdd { 0, 0, 2560, 1440 };
+    constexpr bounds_t left { -1920, 0, 0, 1080 };
+    constexpr bounds_t above { 0, -1920, 1080, 0 };
+
+    TEST(PrivacyScreenLayout, RequiresCaptureTargetEvenWhenHeadless) {
+      EXPECT_FALSE(has_separate_outputs({}, { left }));
+      EXPECT_FALSE(has_separate_outputs({}, {}));
+      EXPECT_TRUE(has_separate_outputs(vdd, {}));
     }
 
-    constexpr bounds_t vdd { 0, 0, 2560, 1440 };
+    TEST(PrivacyScreenLayout, CoversExtendedMonitorsWithNegativeCoordinates) {
+      EXPECT_TRUE(has_separate_outputs(vdd, { above, left, { 2560, 0, 4480, 1080 } }));
+    }
+
+    TEST(PrivacyScreenLayout, RejectsMirroringAndSinglePixelOverlap) {
+      EXPECT_FALSE(has_separate_outputs(vdd, { left, vdd }));
+      EXPECT_FALSE(has_separate_outputs(vdd, { above, { -1919, 0, 1, 1080 } }));
+    }
 
     TEST(PrivacyScreenLayout, FitsWideArtOnPortraitAndUltrawideScreens) {
       EXPECT_EQ(fit_picture(1920, 1080, 1080, 1920), (bounds_t { 0, 656, 1080, 1263 }));
@@ -76,7 +54,7 @@ namespace platf::privacy_screen::detail {
     TEST(PrivacyScreenLayout, OnlyTakesAnUnrestrictedCursorAndYieldsToGames) {
       constexpr bounds_t desktop { -1920, 0, 2560, 1440 };
       constexpr bounds_t game { 300, 100, 1500, 900 };
-      EXPECT_EQ(cursor_clip_action(desktop, desktop, vdd, false), cursor_clip_e::confine_to_capture);
+      EXPECT_EQ(cursor_clip_action(desktop, desktop, vdd, false), cursor_clip_e::confine_to_vdd);
       EXPECT_EQ(cursor_clip_action(vdd, desktop, vdd, true), cursor_clip_e::session_limit);
       EXPECT_EQ(cursor_clip_action(vdd, desktop, vdd, false), cursor_clip_e::game_limit);
       EXPECT_EQ(cursor_clip_action(game, desktop, vdd, true), cursor_clip_e::game_limit);

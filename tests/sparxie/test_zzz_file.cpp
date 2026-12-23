@@ -5,7 +5,6 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
-#include "test_paths.h"
 namespace fs = std::filesystem;
 
 namespace {
@@ -85,7 +84,7 @@ namespace {
 }  // namespace
 
 TEST(ZzzFile, ReadsTheFiveValuesAndTheGameDefaults) {
-  const fs::path root = sparxie_test_root() / "sparxie-zzz-read";
+  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-read";
   fs::remove_all(root);
   const fs::path file = fixture_file(root);
   sparxie::GameValues values;
@@ -99,7 +98,7 @@ TEST(ZzzFile, ReadsTheFiveValuesAndTheGameDefaults) {
 }
 
 TEST(ZzzFile, NoEditWriteIsByteExact) {
-  const fs::path root = sparxie_test_root() / "sparxie-zzz-byte-exact";
+  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-byte-exact";
   fs::remove_all(root);
   const fs::path file = fixture_file(root);
   const std::vector<std::uint8_t> before = read_bytes(file);
@@ -111,7 +110,7 @@ TEST(ZzzFile, NoEditWriteIsByteExact) {
 }
 
 TEST(ZzzFile, WriteChangesOnlyTheStoredNumbers) {
-  const fs::path root = sparxie_test_root() / "sparxie-zzz-write";
+  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-write";
   fs::remove_all(root);
   const fs::path file = fixture_file(root);
   const sparxie::json before = parse_file(file, kShippedMagic);
@@ -137,7 +136,7 @@ TEST(ZzzFile, WriteChangesOnlyTheStoredNumbers) {
 }
 
 TEST(ZzzFile, TheValueDomainsOfEveryTier) {
-  const fs::path root = sparxie_test_root() / "sparxie-zzz-domains";
+  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-domains";
   fs::remove_all(root);
   const fs::path file = fixture_file(root);
   auto stored = [&](const char *key) {
@@ -169,7 +168,7 @@ TEST(ZzzFile, TheValueDomainsOfEveryTier) {
 }
 
 TEST(ZzzFile, AFileTheKeyDoesNotDecodeIsNeverTouched) {
-  const fs::path root = sparxie_test_root() / "sparxie-zzz-locked";
+  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-locked";
   fs::remove_all(root);
   const fs::path file = fixture_file(root, kOtherMagic);
   const std::vector<std::uint8_t> before = read_bytes(file);
@@ -185,12 +184,12 @@ TEST(ZzzFile, AFileTheKeyDoesNotDecodeIsNeverTouched) {
 TEST(ZzzFile, AMissingFileIsRefused) {
   sparxie::GameValues values;
   std::string error;
-  EXPECT_FALSE(sparxie::zzz_write_general_data(sparxie_test_root() / "sparxie-zzz-absent" / "GENERAL_DATA.bin", { kShippedMagic }, values, { "fps" }, error));
+  EXPECT_FALSE(sparxie::zzz_write_general_data(fs::temp_directory_path() / "sparxie-zzz-absent" / "GENERAL_DATA.bin", { kShippedMagic }, values, { "fps" }, error));
   EXPECT_NE(error.find("has not written"), std::string::npos);
 }
 
 TEST(ZzzMagics, OverrideAndShippedKeys) {
-  const fs::path root = sparxie_test_root() / "sparxie-zzz-magics";
+  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-magics";
   fs::remove_all(root);
   const fs::path host_data = root / "host";
   const fs::path assets = root / "assets";
@@ -210,7 +209,7 @@ TEST(ZzzMagics, OverrideAndShippedKeys) {
 }
 
 TEST(Settings, ZzzWritesAndReadsThroughTheHostFlow) {
-  const fs::path root = sparxie_test_root() / "sparxie-zzz-flow";
+  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-flow";
   fs::remove_all(root);
   fixture_file(root / "game" / "ZenlessZoneZero_Data" / "Persistent" / "LocalStorage");
   sparxie::MemoryRegistry reg;
@@ -255,7 +254,7 @@ TEST(Settings, ZzzWritesAndReadsThroughTheHostFlow) {
 }
 
 TEST(Settings, AnUndecodableFileReportsTheItemsUnavailable) {
-  const fs::path root = sparxie_test_root() / "sparxie-zzz-unreadable";
+  const fs::path root = fs::temp_directory_path() / "sparxie-zzz-unreadable";
   fs::remove_all(root);
   fixture_file(root / "game" / "ZenlessZoneZero_Data" / "Persistent" / "LocalStorage", kOtherMagic);
   sparxie::MemoryRegistry reg;
@@ -286,7 +285,7 @@ TEST(ZzzRealFile, ByteExactRoundTrip) {
     std::cout << "SPARXIE_ZZZ_REAL_FILE is not set; the real-file round trip did not run\n";
     return;
   }
-  const fs::path dir = sparxie_test_root() / "sparxie-zzz-real";
+  const fs::path dir = fs::temp_directory_path() / "sparxie-zzz-real";
   fs::remove_all(dir);
   fs::create_directories(dir);
   const fs::path file = dir / "GENERAL_DATA.bin";

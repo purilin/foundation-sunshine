@@ -26,7 +26,6 @@
 #include "src/file_handler.h"
 #include "src/file_mapping/file_mapping_store.h"
 #include "src/httpcommon.h"
-#include "src/log_generation.h"
 #include "src/platform/common.h"
 #include "src/utility.h"
 
@@ -203,30 +202,6 @@ TEST_F(ConfigHttpRoutes, RuntimeSessionsStillRequiresAuthentication) {
   EXPECT_EQ(body["code"], "unauthenticated");
 }
 
-TEST_F(ConfigHttpRoutes, RuntimeSessionsReportsLocalDiagnosticsAccess) {
-  const auto old_origin = http::origin_web_ui_allowed;
-  auto restore = util::fail_guard([&] { http::origin_web_ui_allowed = old_origin; });
-  http::origin_web_ui_allowed = net::WAN;
-  auto client = connect();
-  web::CaseInsensitiveMultimap headers { { "Authorization", authorization() } };
-
-  const auto local = client->request("GET", "/api/runtime/sessions", "", headers);
-  ASSERT_EQ(local->status_code, "200 OK");
-  ASSERT_NE(local->header.find("Cache-Control"), local->header.end());
-  EXPECT_EQ(local->header.find("Cache-Control")->second, "no-store");
-  EXPECT_EQ(nlohmann::json::parse(local->content.string())["local_runtime_allowed"], true);
-
-  headers.emplace("X-Forwarded-For", "127.0.0.1");
-  const auto forwarded = client->request("GET", "/api/runtime/sessions", "", headers);
-  ASSERT_EQ(forwarded->status_code, "200 OK");
-  EXPECT_EQ(nlohmann::json::parse(forwarded->content.string())["local_runtime_allowed"], false);
-  for (const auto *path : { "/api/perf/current", "/api/runtime/system", "/api/runtime/hdr", "/api/runtime/hdr-calibration" }) {
-    EXPECT_EQ(client->request("GET", path, "", headers)->status_code, "403 Forbidden") << path;
-  }
-  headers.emplace("Content-Type", "application/json");
-  EXPECT_EQ(client->request("POST", "/api/perf/frame-rates", "{}", headers)->status_code, "403 Forbidden");
-}
-
 TEST_F(ConfigHttpRoutes, NativePanelCanShareListRenameAndRevokeALocalFolder) {
   const auto previous_path = config::sunshine.config_file;
   const auto previous_config = config::nvhttp.file_mappings;
@@ -361,8 +336,6 @@ TEST_F(ConfigHttpRoutes, EveryRegisteredRouteDispatchesItsMethodPathAndCapturesO
   std::vector<Case> cases;
   for (auto &[pattern, methods] : server->resource) {
     auto path = pattern.str.substr(1, pattern.str.size() - 2);
-    // The poster route has nested alternatives and only accepts packaged names.
-    if (path.starts_with("/(privacy-screen/")) path = "/privacy-screen/do-not-disturb/door-hanger.jpg";
     replace(path, "([0-9]+)", "42");
     // Captures with a narrower alphabet need a sample the pattern accepts.
     replace(path, "([0-9a-f]+)", "ab12");
@@ -486,54 +459,6 @@ TEST_F(ConfigHttpRoutes, InvalidBase64CoverReturnsBadRequestWithoutCreatingAFile
     EXPECT_FALSE(json["error"].get<std::string>().empty());
     EXPECT_FALSE(std::filesystem::exists(path));
   }
-}
-
-TEST_F(ConfigHttpRoutes, LiveLogOffsetsOnlyResumeWithinTheSameGeneration) {
-  const auto path = directory / "live.log";
-  const auto old_path = config::sunshine.log_file;
-  auto restore = util::fail_guard([&] { config::sunshine.log_file = old_path; });
-  config::sunshine.log_file = file_handler::path_to_utf8(path);
-  std::ofstream(path, std::ios::binary) << "one\n";
-  auto client = connect();
-  const auto read_tail = [&](const std::string &offset, const std::string &generation) {
-    return client->request("GET", "/api/logs", "", { { "Authorization", authorization() }, { "X-Log-Offset", offset }, { "X-Log-Generation", generation } });
-  };
-  const auto first = read_tail("0", "previous-host");
-  ASSERT_EQ(first->content.string(), "one\n");
-  ASSERT_EQ(first->header.count("X-Log-Generation"), 1);
-  const auto generation = first->header.find("X-Log-Generation")->second;
-  ASSERT_FALSE(generation.empty());
-  EXPECT_EQ(read_tail("4", "previous-host")->content.string(), "one\n");
-  const auto same = read_tail("4", generation);
-  EXPECT_EQ(same->status_code, "304 Not Modified");
-  ASSERT_EQ(same->header.count("X-Log-Generation"), 1);
-  EXPECT_EQ(same->header.find("X-Log-Generation")->second, generation);
-
-  std::ofstream(path, std::ios::binary | std::ios::app) << "two\n";
-  EXPECT_EQ(read_tail("4", generation)->content.string(), "two\n");
-  EXPECT_EQ(read_tail("4", "previous-host")->content.string(), "one\ntwo\n");
-  std::ofstream(path, std::ios::binary) << "new\n";
-  const auto replaced = read_tail("4", generation);
-  EXPECT_EQ(replaced->content.string(), "new\n");
-  ASSERT_EQ(replaced->header.count("X-Log-Generation"), 1);
-  EXPECT_NE(replaced->header.find("X-Log-Generation")->second, generation);
-
-  // Simulate the file sink reopening between polls. Even a larger replacement
-  // must invalidate both the in-memory prefix and the offset-only cursor.
-  const auto previous = replaced->header.find("X-Log-Generation")->second;
-  ++logging::file_generation;
-  std::ofstream(path, std::ios::binary) << "other\n";
-  EXPECT_EQ(read_tail("4", previous)->content.string(), "other\n");
-  constexpr auto mib = 1024 * 1024;
-  std::filesystem::resize_file(path, 8 * mib);
-  const auto large = read_tail("0", previous);
-  ASSERT_EQ(large->header.count("X-Log-Generation"), 1);
-  ++logging::file_generation;
-  std::filesystem::resize_file(path, 9 * mib);
-  const auto rotated = read_tail(std::to_string(8 * mib), large->header.find("X-Log-Generation")->second);
-  ASSERT_EQ(rotated->header.count("X-Log-Range"), 1);
-  EXPECT_EQ(rotated->header.find("X-Log-Range")->second, "full");
-  EXPECT_EQ(rotated->content.string().size(), 4 * mib);
 }
 
 TEST_F(ConfigHttpRoutes, FullLogDownloadStreamsFilesBeyondTheResponseBufferLimit) {

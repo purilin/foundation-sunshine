@@ -55,7 +55,7 @@ configure_file("${CMAKE_MODULE_PATH}/packaging/verify-strict-easytier-package.cm
 if(SUNSHINE_BUNDLED_STRICT_EASYTIER)
   install(FILES "${SUNSHINE_STRICT_EASYTIER_DIR}/easytier-core.exe"
                 "${SUNSHINE_STRICT_EASYTIER_DIR}/wintun.dll"
-          DESTINATION "tools/foundation-easytier" COMPONENT application)
+          DESTINATION "tools/EasyTier-Strict" COMPONENT application)
   install(FILES ${SUNSHINE_STRICT_EASYTIER_LICENSES}
           DESTINATION "licenses/easytier-strict" COMPONENT application)
 endif()
@@ -140,15 +140,10 @@ install(DIRECTORY "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/migration/"
         COMPONENT assets)
 # Portable initialization and uninstall scripts and language files
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/install_portable.bat"
-              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/启动说明.txt"
-              "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/Startup Guide.txt"
         DESTINATION "."
         COMPONENT application)
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/uninstall_portable.bat"
         DESTINATION "."
-        COMPONENT application)
-install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/portable-autostart.ps1"
-        DESTINATION "scripts"
         COMPONENT application)
 install(FILES "${SUNSHINE_SOURCE_ASSETS_DIR}/windows/misc/shell/remove-shell-menus.ps1"
         DESTINATION "scripts"

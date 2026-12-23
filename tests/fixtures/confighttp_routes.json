@@ -193,8 +193,7 @@
   },
   {
     "pattern": "^/api/vdd/status$",
-    "method": "GET",
-    "windows": true
+    "method": "GET"
   },
   {
     "pattern": "^/api/usbip-root/status$",
@@ -369,11 +368,6 @@
     "method": "GET"
   },
   {
-    "pattern": "^/(privacy-screen/(?:sunrise|night-shift|paper-plane|do-not-disturb/(?:door-hanger|pixel-den|arcade-comic)|minimal/(?:soft-gold|pine-mist|dawn-arc))\\.jpg)$",
-    "method": "GET",
-    "windows": true
-  },
-  {
     "pattern": "^/assets\\/.+$",
     "method": "GET"
   },
@@ -443,14 +437,6 @@
   },
   {
     "pattern": "^/api/clients/update$",
-    "method": "POST"
-  },
-  {
-    "pattern": "^/api/clients/approve-remote-enrollment$",
-    "method": "POST"
-  },
-  {
-    "pattern": "^/api/remote-connect/apply$",
     "method": "POST"
   },
   {

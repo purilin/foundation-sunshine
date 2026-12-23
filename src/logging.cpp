@@ -24,7 +24,6 @@
 
 // local includes
 #include "file_handler.h"
-#include "log_generation.h"
 #include "log_retention.h"
 #include "logging.h"
 
@@ -305,9 +304,6 @@ namespace logging {
         bl::keywords::rotation_size = static_cast<uintmax_t>(max_log_size_mb) * 1024 * 1024,
         bl::keywords::open_mode = open_mode);
 
-      // Runs on the first open and after each rotation, before writing the first record.
-      file_backend->set_open_handler([](std::ostream &) { ++file_generation; });
-
       // Set up file collector to manage rotated log files
       file_backend->set_file_collector(bl::sinks::file::make_collector(
         bl::keywords::target = boost_archive_path,
@@ -328,7 +324,6 @@ namespace logging {
       // No rotation: use simple text_ostream_backend (original behavior)
       file_ostream_sink = boost::make_shared<text_sink>();
       file_ostream_sink->locked_backend()->add_stream(boost::make_shared<std::ofstream>(log_path, std::ios_base::out));
-      ++file_generation;
       file_ostream_sink->locked_backend()->auto_flush(true);
       file_ostream_sink->set_filter(severity >= min_log_level);
       file_ostream_sink->set_formatter(&formatter);

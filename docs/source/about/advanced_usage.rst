@@ -1279,28 +1279,30 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    ========== ===========
    Value      Description
    ========== ===========
-   1          P1 (fastest, default)
+   1          P1 (fastest)
    2          P2
    3          P3
-   4          P4
+   4          P4 (default)
    5          P5
    6          P6
    7          P7 (slowest)
    ========== ===========
 
 **Default**
-   ``1``
+   ``4``
 
 **Example**
    .. code-block:: text
 
-      nvenc_preset = 1
+      nvenc_preset = 4
 
 `nvenc_frame_budget_guard <https://localhost:47990/config/#nvenc_frame_budget_guard>`__
 ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
 
 **Description**
-   At stream start, estimates encoding time from resolution and frame rate and may lower the preset.
+   Automatically lowers the performance preset when its estimated encode time would not fit within a fixed fraction of the frame interval (for example, 4K 120fps clamps the default P4 down to P1 on a single-NVENC GPU).
+   This keeps encoding from falling behind the stream regardless of the configured preset.
+   Estimates are calibrated on recent high-end GPUs with a conservative margin.
 
    .. note:: This option only applies when using NVENC `encoder`_.
 
@@ -1314,12 +1316,12 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    ========== ===========
    Value      Description
    ========== ===========
-   enabled    Clamp the preset to the frame budget
+   enabled    Clamp the preset to the frame budget (recommended)
    disabled   Never change the configured preset
    ========== ===========
 
 **Default**
-   ``disabled``
+   ``enabled``
 
 **Example**
    .. code-block:: text
@@ -1344,7 +1346,6 @@ min_fps_factor <https://localhost:47990/config/#min_fps_factor>`__
    =========== ===========
    Value       Description
    =========== ===========
-   auto        Native NVENC uses one pass for HEVC and AV1 with CBR or VBR from 120 fps (including 119.88 fps), and quarter_res otherwise. One pass may increase bitrate spikes.
    disabled    One pass (fastest)
    quarter_res Two passes, first pass at quarter resolution (faster)
    full_res    Two passes, first pass at full resolution (slower)

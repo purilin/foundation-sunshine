@@ -3,12 +3,8 @@
 #include "device_record_store.h"
 #include "easytier.h"
 #include "host_key.h"
-#include "protected_file.h"
-#include "settings.h"
 
 #include <algorithm>
-#include <chrono>
-#include <condition_variable>
 #include <cstdint>
 #include <filesystem>
 #include <map>
@@ -28,28 +24,14 @@
 
 namespace remote_connect {
   namespace {
-    using namespace std::chrono_literals;
-    using steady_clock = std::chrono::steady_clock;
-    constexpr auto first_retry_delay = 2s;
-
     std::mutex service_mutex;
     std::recursive_mutex pairing_mutex;
     lan_enrollment_t lan_enrollment;
     easytier::runtime_t runtime;
     std::string last_error;
     std::optional<host_key::public_key_t> running_host_key;
-    std::optional<settings_t> settings;
-    settings_t disk_settings;
-    // Guarded by pairing_mutex. Only uncommitted, generated identity fields are set.
-    std::optional<settings_t> pending_defaults;
-    // The retry worker only consumes explicitly accepted settings, never a later file edit.
-    std::optional<settings_t> retry_settings;
-    std::condition_variable_any retry_changed;
-    bool accepting_settings = false;
     bool restore_pending = false;
-    std::optional<steady_clock::time_point> retry_at;
-    std::optional<steady_clock::time_point> healthy_since;
-    auto retry_delay = first_retry_delay;
+    bool bundled_runtime_available = false;
 
     // The active record is adopted before the core starts. The pairing
     // mutex protects its adoption and all grant or pairing changes.
@@ -58,7 +40,7 @@ namespace remote_connect {
 
     bool
     enabled_locked() {
-      return settings && settings->easytier_enabled;
+      return config::nvhttp.remote_connect_enabled.value_or(bundled_runtime_available);
     }
 
     std::string
@@ -92,8 +74,8 @@ namespace remote_connect {
 
     std::vector<std::string>
     discovery_peers() {
-      if (!settings->peer.empty()) {
-        return { settings->peer };
+      if (!config::nvhttp.remote_connect_peer.empty()) {
+        return { config::nvhttp.remote_connect_peer };
       }
       return {
         "udp://dreamlife.indevs.in:11010",
@@ -104,51 +86,40 @@ namespace remote_connect {
     enrollment_t
     current_enrollment() {
       return {
-        settings->virtual_ip,
-        settings->network_name,
-        settings->network_secret,
+        config::nvhttp.remote_connect_virtual_ip,
+        config::nvhttp.remote_connect_network_name,
+        config::nvhttp.remote_connect_network_secret,
         discovery_peers(),
       };
     }
 
     void
     apply_enrollment(const enrollment_t &value) {
-      settings->virtual_ip = value.virtual_ip;
-      settings->network_name = value.network_name;
-      settings->network_secret = value.network_secret;
+      config::nvhttp.remote_connect_virtual_ip = value.virtual_ip;
+      config::nvhttp.remote_connect_network_name = value.network_name;
+      config::nvhttp.remote_connect_network_secret = value.network_secret;
     }
 
     bool
     ensure_config_locked() {
       const auto previous = current_enrollment();
 
-      settings_t generated;
+      std::map<std::string, std::string> updates;
       try {
-        if (settings->virtual_ip.empty()) {
-          generated.virtual_ip = settings->virtual_ip = random_virtual_ip();
+        if (config::nvhttp.remote_connect_virtual_ip.empty()) {
+          config::nvhttp.remote_connect_virtual_ip = random_virtual_ip();
+          updates["remote_connect_virtual_ip"] = config::nvhttp.remote_connect_virtual_ip;
         }
-        if (settings->network_name.empty()) {
-          generated.network_name = settings->network_name = "remote-" + random_hex(10);
+        if (config::nvhttp.remote_connect_network_name.empty()) {
+          config::nvhttp.remote_connect_network_name = "remote-" + random_hex(10);
+          updates["remote_connect_network_name"] = config::nvhttp.remote_connect_network_name;
         }
-        if (settings->network_secret.empty()) {
-          generated.network_secret = settings->network_secret = random_hex(32);
+        if (config::nvhttp.remote_connect_network_secret.empty()) {
+          config::nvhttp.remote_connect_network_secret = random_hex(32);
+          updates["remote_connect_network_secret"] = config::nvhttp.remote_connect_network_secret;
         }
-        if (generated.virtual_ip.empty() && generated.network_name.empty() && generated.network_secret.empty()) {
-          return true;
-        }
-        if (!generated.virtual_ip.empty()) {
-          disk_settings.virtual_ip = generated.virtual_ip;
-        }
-        if (!generated.network_name.empty()) {
-          disk_settings.network_name = generated.network_name;
-        }
-        if (!generated.network_secret.empty()) {
-          disk_settings.network_secret = generated.network_secret;
-        }
-        if (!persist_generated_defaults(generated)) {
-          pending_defaults = std::move(generated);
-        }
-        return true;
+        if (updates.empty() || config::update_config(updates)) return true;
+        last_error = "Unable to persist remote connection configuration";
       }
       catch (const std::exception &e) {
         last_error = e.what();
@@ -231,8 +202,6 @@ namespace remote_connect {
       if (started) {
         running_host_key = host_key.public_key;
         restore_pending = false;
-        retry_at.reset();
-        healthy_since.reset();
         last_error.clear();
       }
       return started;
@@ -286,7 +255,7 @@ namespace remote_connect {
         // Restart applies the new key set and interrupts remote sessions.
         restore_pending = enabled_locked();
         if (!stop_locked()) return false;
-        if (!restore_pending || retry_at) return true;
+        if (!restore_pending) return true;
         return start_locked(keys);
       };
       effects.permits = [](const credential_transaction::device_t &device) {
@@ -325,7 +294,6 @@ namespace remote_connect {
       const bool previously_adopted = devices_adopted && adopted_record_path == path;
       if (previously_adopted && authorizer->ready()) return true;
 
-      if (!protected_file::ensure_directory(path.parent_path())) return refuse("Unable to access the remote_connect directory");
       const auto loaded = device_record_store::load(path);
 
       // Neither of these may be treated as "no devices". Starting from an
@@ -361,20 +329,13 @@ namespace remote_connect {
       return true;
     }
 
-    enum class start_reason_e { startup, required_restart, on_demand };
-
     // The caller owns pairing_mutex, so the pairing snapshot cannot change
     // during start.
     bool
-    restart_with_current_pairings(start_reason_e reason) {
-      const bool initial_start = reason == start_reason_e::startup;
+    restart_with_current_pairings(bool requested = false) {
       {
         std::lock_guard lock(service_mutex);
-        if (!enabled_locked()) return true;
-        if (reason == start_reason_e::on_demand) {
-          if (!restore_pending && !running_host_key) return true;
-          if (retry_at) return false;
-        }
+        if (!enabled_locked() || (!requested && !restore_pending && !running_host_key)) return true;
         if (!restore_pending && running_host_key) {
           std::string error;
           if (runtime.running(error)) return true;
@@ -384,26 +345,12 @@ namespace remote_connect {
         }
       }
       auto keys = authorizer->authorized_keys();
+      if (!keys) return false;
       std::lock_guard lock(service_mutex);
-      if (!keys) {
-        if (initial_start) stop_locked();
-        return false;
-      }
-      if (!initial_start && !stop_locked()) return false;
+      if (!stop_locked()) return false;
       if (start_locked(*keys)) return true;
-      if (initial_start) {
-        auto startup_error = last_error;
-        if (stop_locked()) last_error = std::move(startup_error);
-      }
       BOOST_LOG(warning) << "Remote connection failed to start: " << last_error;
       return false;
-    }
-
-    void
-    schedule_recovery_locked(steady_clock::time_point now) {
-      retry_at = now + retry_delay;
-      BOOST_LOG(warning) << "Retrying EasyTier in " << retry_delay.count() << " seconds";
-      retry_delay = std::min(retry_delay * 2, 60s);
     }
 
     // A revocation is safe once the old core has exited and its keys are
@@ -412,7 +359,6 @@ namespace remote_connect {
     revoke_lan_pairings(std::optional<std::string_view> client_uuid) {
       std::lock_guard pairing_lock(pairing_mutex);
       if (!ensure_devices_adopted()) return false;
-      lan_enrollment.clear_approvals(client_uuid);
       auto grants = authorizer->devices();
       if (client_uuid) {
         std::erase_if(grants, [&](const auto &device) { return device.id != *client_uuid; });
@@ -426,7 +372,7 @@ namespace remote_connect {
           if (!authorizer->revoke(device.id).success) return false;
         }
       }
-      restart_with_current_pairings(start_reason_e::on_demand);
+      restart_with_current_pairings();
       return true;
     }
 
@@ -438,7 +384,7 @@ namespace remote_connect {
   issue_lan_challenge(const lan_client_identity_t &identity) {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
-        !ensure_devices_adopted() || !restart_with_current_pairings(start_reason_e::on_demand)) return std::nullopt;
+        !ensure_devices_adopted() || !restart_with_current_pairings()) return std::nullopt;
     {
       std::lock_guard lock(service_mutex);
       std::string ignored;
@@ -449,11 +395,10 @@ namespace remote_connect {
 
   std::optional<lan_enrollment_result_t>
   complete_lan_enrollment(const lan_client_identity_t &identity, const lan_bytes_t &challenge,
-    const lan_bytes_t &client_public_key, const lan_bytes_t &proof, std::string &approval_code, std::string *new_approval_id) {
-    if (new_approval_id) new_approval_id->clear();
+                          const lan_bytes_t &client_public_key, const lan_bytes_t &proof) {
     std::lock_guard pairing_lock(pairing_mutex);
     if (!nvhttp::client_certificate_matches(identity.uuid, identity.certificate_sha256) ||
-        !ensure_devices_adopted() || !restart_with_current_pairings(start_reason_e::on_demand)) return std::nullopt;
+        !ensure_devices_adopted() || !restart_with_current_pairings()) return std::nullopt;
     {
       std::lock_guard lock(service_mutex);
       std::string ignored;
@@ -463,33 +408,17 @@ namespace remote_connect {
     if (!candidate) return std::nullopt;
     // Pairing mutations and this commit use the same outer lock. Both the
     // mTLS identity and enabled pairing were rechecked above under that lock.
-    const auto devices = authorizer->devices();
-    const bool already_enrolled = std::any_of(devices.begin(), devices.end(), [&](const auto &device) {
-      return device.id == identity.uuid;
-    });
-    if (!already_enrolled && !nvhttp::consume_recent_pairing(identity.uuid)) {
-      const auto request = lan_enrollment.request_approval(*candidate, challenge);
-      if (!request) return std::nullopt;
-      if (!request->approved) {
-        const auto id = format_lan_hex(request->request_id);
-        approval_code = id.substr(0, 8);
-        // Repeated proofs use new challenges but retain the original request ID.
-        if (new_approval_id && request->request_id == challenge) *new_approval_id = id;
-        return std::nullopt;
-      }
-    }
     const auto authorized = authorizer->authorize_proven_lan(*candidate);
     if (!authorized.success) return std::nullopt;
-    lan_enrollment.clear_approvals(identity.uuid);
     std::lock_guard lock(service_mutex);
     std::string ignored;
     if (!enabled_locked() || !running_host_key || !runtime.running(ignored)) return std::nullopt;
-    const auto &host_ip = settings->virtual_ip;
+    const auto &host_ip = config::nvhttp.remote_connect_virtual_ip;
     const auto last_dot = host_ip.rfind('.');
     if (last_dot == std::string::npos || host_ip.substr(last_dot + 1) != "1" ||
-        settings->network_name.empty()) return std::nullopt;
+        config::nvhttp.remote_connect_network_name.empty()) return std::nullopt;
     return lan_enrollment_result_t {
-      settings->network_name,
+      config::nvhttp.remote_connect_network_name,
       core_config::key_hex(*running_host_key),
       host_ip,
       host_ip.substr(0, last_dot + 1) + std::to_string(lan_client_octet(identity.certificate_sha256)),
@@ -498,28 +427,12 @@ namespace remote_connect {
     };
   }
 
-  std::optional<lan_approval_t>
-  pending_lan_approval(std::string_view uuid) {
-    std::lock_guard pairing_lock(pairing_mutex);
-    const auto pending = lan_enrollment.pending_approval(uuid);
-    if (!pending || !nvhttp::client_certificate_matches(pending->identity.uuid, pending->identity.certificate_sha256)) return std::nullopt;
-    return pending;
-  }
-
-  bool
-  approve_lan_enrollment(std::string_view uuid, const lan_bytes_t &request_id) {
-    std::lock_guard pairing_lock(pairing_mutex);
-    const auto pending = pending_lan_approval(uuid);
-    return pending && pending->request_id == request_id && lan_enrollment.approve(uuid, request_id);
-  }
-
   pairing_update_e
   set_lan_pairing_enabled(const std::string &client_uuid, bool enabled) {
     std::lock_guard pairing_lock(pairing_mutex);
-    if (!enabled) lan_enrollment.clear_approvals(client_uuid);
     const auto update = [&](bool restore = false) {
       const bool saved = nvhttp::set_client_enabled(client_uuid, enabled);
-      const bool restored = !restore || restart_with_current_pairings(start_reason_e::on_demand);
+      const bool restored = !restore || restart_with_current_pairings();
       if (!saved) return pairing_update_e::update_failed;
       return restored ? pairing_update_e::success : pairing_update_e::restore_failed;
     };
@@ -560,63 +473,20 @@ namespace remote_connect {
   stop() {
     std::lock_guard pairing_lock(pairing_mutex);
     std::lock_guard lock(service_mutex);
-    accepting_settings = false;
-    retry_settings.reset();
-    retry_changed.notify_all();
     restore_pending = false;
-    retry_at.reset();
-    healthy_since.reset();
-    retry_delay = first_retry_delay;
-    lan_enrollment.clear_approvals();
+    bundled_runtime_available = false;
     if (!stop_locked()) return false;
     devices_adopted = false;
-    settings.reset();
-    pending_defaults.reset();
     return true;
   }
 
   void
-  release_for_host_shutdown() {
+  start_if_enabled() {
     std::lock_guard pairing_lock(pairing_mutex);
-    std::lock_guard lock(service_mutex);
-    accepting_settings = false;
-    runtime.release();
-  }
-
-  // Called under pairing_mutex by startup, explicit apply, or a pending retry.
-  static settings_result_e
-  apply_settings(const settings_t &on_disk, start_reason_e reason) {
-    auto next = with_startup_overrides(on_disk);
-    // Profile is disk metadata and has no effect on the running core.
-    next.profile.clear();
     {
       std::lock_guard lock(service_mutex);
-      if (reason == start_reason_e::on_demand && next == settings && !retry_settings) {
-        disk_settings = on_disk;
-        return settings_result_e::applied;
-      }
-      const bool changed = settings && *settings != next;
-      if (changed &&
-          ((!settings->virtual_ip.empty() && next.virtual_ip.empty()) ||
-           (!settings->network_name.empty() && next.network_name.empty()) ||
-           (!settings->network_secret.empty() && next.network_secret.empty()))) {
-        return settings_result_e::invalid;
-      }
-      // A replacement Sunshine can inherit a core even before it reads its settings.
-      if (changed || !next.easytier_enabled) {
-        if (!stop_locked()) {
-          retry_settings = on_disk;
-          return settings_result_e::retry_pending;
-        }
-        lan_enrollment.clear_approvals();
-        restore_pending = false;
-        retry_at.reset();
-        healthy_since.reset();
-        retry_delay = first_retry_delay;
-      }
-      disk_settings = on_disk;
-      settings = std::move(next);
-      if (!enabled_locked()) return settings_result_e::applied;
+      bundled_runtime_available = !config::nvhttp.remote_connect_enabled.has_value() && runtime.bundled_available();
+      if (!enabled_locked()) return;
     }
     if (!ensure_devices_adopted()) {
       std::string message;
@@ -625,111 +495,9 @@ namespace remote_connect {
         message = last_error;
       }
       BOOST_LOG(warning) << "Remote connection failed to start: " << message;
-    } else if (restart_with_current_pairings(reason == start_reason_e::startup ? reason : start_reason_e::required_restart)) {
-      return settings_result_e::applied;
-    }
-    // Initialization may have generated and persisted credentials before launch failed.
-    retry_settings = disk_settings;
-    return settings_result_e::retry_pending;
-  }
-
-  static settings_result_e
-  load_and_apply(bool startup) {
-    std::lock_guard lock(pairing_mutex);
-    if (startup) {
-      accepting_settings = true;
-    } else if (!accepting_settings) {
-      return settings_result_e::unavailable;
-    }
-    const auto candidate = load_settings(startup, pending_defaults ? &*pending_defaults : nullptr);
-    if (!candidate) {
-      if (startup) {
-        std::lock_guard service_lock(service_mutex);
-        stop_locked();
-      }
-      return settings_result_e::invalid;
-    }
-    pending_defaults.reset();
-    auto result = apply_settings(*candidate, startup ? start_reason_e::startup : start_reason_e::on_demand);
-    if (result != settings_result_e::invalid) {
-      if (result == settings_result_e::applied) {
-        retry_settings.reset();
-      }
-      retry_changed.notify_all();
-    }
-    return result;
-  }
-
-  settings_result_e start_if_enabled() { return load_and_apply(true); }
-  settings_result_e reload_settings() { return load_and_apply(false); }
-
-  void retry_failed_settings(std::stop_token stop) {
-    std::unique_lock lock(pairing_mutex);
-    auto delay = 1s;
-    while (!stop.stop_requested() && retry_changed.wait(lock, stop, [] { return retry_settings.has_value(); })) {
-      const auto candidate = *retry_settings;
-      if (retry_changed.wait_for(lock, stop, delay, [&] { return retry_settings != candidate; })) {
-        delay = 1s;
-        continue;
-      }
-      if (stop.stop_requested()) {
-        break;
-      }
-      if (apply_settings(candidate, start_reason_e::required_restart) == settings_result_e::retry_pending) {
-        delay = std::min(delay * 2, 30s);
-      } else {
-        retry_settings.reset();
-        delay = 1s;
-      }
-    }
-  }
-
-  void
-  check_runtime(steady_clock::time_point (*clock)()) {
-    std::lock_guard pairing_lock(pairing_mutex);
-    // Applying accepted settings owns recovery while a settings change is pending.
-    if (retry_settings) return;
-    const auto now = clock();
-    {
-      std::lock_guard lock(service_mutex);
-      if (!enabled_locked() || (!running_host_key && !restore_pending)) return;
-      std::string error;
-      const auto state = runtime.process_state(error);
-      if (state == easytier::process_state_e::running) {
-        if (!healthy_since) healthy_since = now;
-        if (now - *healthy_since >= 60s) retry_delay = first_retry_delay;
-        return;
-      }
-      healthy_since.reset();
-      // A failed query does not establish that the current core has exited.
-      if (state == easytier::process_state_e::unknown) return;
-      restore_pending = true;
-      if (!retry_at) {
-        schedule_recovery_locked(now);
-        return;
-      }
-      if (now < *retry_at) return;
-    }
-
-    // Read current pairings on each attempt and confirm the previous job has
-    // exited before starting another core.
-    if (ensure_devices_adopted() && restart_with_current_pairings(start_reason_e::required_restart)) {
-      BOOST_LOG(info) << "EasyTier restart launched";
       return;
     }
-    std::lock_guard lock(service_mutex);
-    schedule_recovery_locked(clock());
-  }
-
-  void
-  supervise_runtime(std::stop_token stop) {
-    std::mutex wait_mutex;
-    std::unique_lock wait_lock(wait_mutex);
-    std::condition_variable_any wakeup;
-    while (!stop.stop_requested()) {
-      wakeup.wait_for(wait_lock, stop, 1s, [] { return false; });
-      if (!stop.stop_requested()) check_runtime(steady_clock::now);
-    }
+    restart_with_current_pairings(true);
   }
 
   bool

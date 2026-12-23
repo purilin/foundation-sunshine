@@ -33,7 +33,6 @@
 #include "public_address.h"
 #include "rtsp.h"
 #include "streaming/bitrate.h"
-#include "telemetry/telemetry.h"
 #include "utility.h"
 
 #include "display_device/parsed_config.h"
@@ -82,9 +81,8 @@ namespace config {
     constexpr std::array protected_round_trip_fields {
       "file_mappings",
       "file_mapping_port",
-      "service_token_uiaccess",
       "remote_connect_enabled",
-      "remote_connect_profile",
+      "remote_connect_profile",  // Preserve this legacy preview key on local config round trips.
       "remote_connect_virtual_ip",
       "remote_connect_network_name",
       "remote_connect_network_secret",
@@ -146,7 +144,6 @@ namespace config {
 
     nvenc::nvenc_two_pass
     twopass_from_view(const std::string_view &preset) {
-      if (preset == "auto") return nvenc::nvenc_two_pass::automatic;
       if (preset == "disabled") return nvenc::nvenc_two_pass::disabled;
       if (preset == "quarter_res") return nvenc::nvenc_two_pass::quarter_resolution;
       if (preset == "full_res") return nvenc::nvenc_two_pass::full_resolution;
@@ -625,6 +622,11 @@ namespace config {
     false,  // usb_forwarding_enabled: explicit host opt-in
     0,  // usb_forwarding_port: automatic (main port + 7)
     false,  // usb_wired_streaming_enabled: explicit host opt-in
+    {},  // remote_connect_enabled: automatic with the bundled strict runtime
+    {},  // remote_connect_virtual_ip
+    {},  // remote_connect_network_name
+    {},  // remote_connect_network_secret
+    {},  // remote_connect_peer
     {},  // external_ip
     {},  // external_endpoints
     {},  // stun_servers
@@ -705,7 +707,6 @@ namespace config {
     "ipv4",  // Address family
     {},  // Bind address
     config_session_binding::default_mode,  // Capture session binding
-    service_token_uiaccess::default_enabled,  // UIAccess for the service-launched core token
     file_handler::path_to_utf8(platf::appdata() / "sunshine.log"),  // log file
     false,  // restore_log - 默认不恢复日志文件
     50,  // max_log_size_mb - 默认50MB，超过自动轮转
@@ -1319,10 +1320,8 @@ namespace config {
 
   void
   apply_config(std::unordered_map<std::string, std::string> &&vars) {
-    // The installer handles old remote connection settings.
-    std::erase_if(vars, [](const auto &entry) { return entry.first.starts_with("remote_connect_"); });
     for (auto &[name, val] : vars) {
-      const bool sensitive = name == "file_mappings" || name == "widget_token";
+      const bool sensitive = name == "file_mappings" || name == "widget_token" || name == "remote_connect_network_secret";
       const auto log_value = sensitive && !val.empty() ? "<redacted>"s : val;
       BOOST_LOG(info) << "config: '"sv << name << "' = "sv << log_value;
       modified_config_settings[name] = log_value;
@@ -1359,10 +1358,9 @@ namespace config {
 
 #if !defined(__ANDROID__) && !defined(__APPLE__)
     video.nv_legacy.preset = video.nv.quality_preset + 11;
-    // Legacy FFmpeg settings have no negotiated session rate here.
-    video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::disabled ? NV_ENC_MULTI_PASS_DISABLED :
-                                video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
-                                                                                             NV_ENC_TWO_PASS_QUARTER_RESOLUTION;
+    video.nv_legacy.multipass = video.nv.two_pass == nvenc::nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
+                                video.nv.two_pass == nvenc::nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
+                                                                                                 NV_ENC_MULTI_PASS_DISABLED;
     video.nv_legacy.h264_coder = video.nv.h264_cavlc ? NV_ENC_H264_ENTROPY_CODING_MODE_CAVLC : NV_ENC_H264_ENTROPY_CODING_MODE_CABAC;
     video.nv_legacy.aq = video.nv.adaptive_quantization;
     video.nv_legacy.vbv_percentage_increase = video.nv.vbv_percentage_increase;
@@ -1613,6 +1611,12 @@ namespace config {
       BOOST_LOG(warning) << "Ignoring invalid usb_forwarding_port: expected 0 or 1024-65535";
     }
     bool_f(vars, "usb_wired_streaming_enabled", nvhttp.usb_wired_streaming_enabled);
+    bool_f(vars, "remote_connect_enabled", nvhttp.remote_connect_enabled);
+    vars.erase("remote_connect_profile");  // Accepted for compatibility with older preview configs.
+    string_f(vars, "remote_connect_virtual_ip", nvhttp.remote_connect_virtual_ip);
+    string_f(vars, "remote_connect_network_name", nvhttp.remote_connect_network_name);
+    string_f(vars, "remote_connect_network_secret", nvhttp.remote_connect_network_secret);
+    string_f(vars, "remote_connect_peer", nvhttp.remote_connect_peer);
 
     // Must be run after "file_state"
     config::sunshine.credentials_file = config::nvhttp.file_state;
@@ -1802,10 +1806,6 @@ namespace config {
       sunshine.session_binding = config_session_binding::parse_or_default(binding->second);
       vars.erase(binding);
     }
-    if (const auto uiaccess = vars.find(std::string { service_token_uiaccess::key }); uiaccess != vars.end()) {
-      sunshine.service_token_uiaccess = service_token_uiaccess::parse(uiaccess->second);
-      vars.erase(uiaccess);
-    }
 
     bool upnp = false;
     bool_f(vars, "upnp"s, upnp);
@@ -1908,20 +1908,6 @@ namespace config {
       vars.erase(it);
     }
 
-    // Telemetry and the first-run guide read these values from the saved configuration.
-    static constexpr std::string_view saved_state_options[] {
-      telemetry::CONFIG_KEY_USAGE,
-      telemetry::CONFIG_KEY_ERRORS,
-      "guide_closed",
-      "guide_done",
-      "guide_finished",
-      "guide_active",
-      "setup_wizard_completed",
-    };
-    for (const auto key : saved_state_options) {
-      vars.erase(std::string { key });
-    }
-
     for (auto &[var, _] : vars) {
       doctor::record_config_problem("Unrecognized configurable option [" + var + "]");
       if (sunshine.min_log_level <= 3) {
@@ -1929,6 +1915,30 @@ namespace config {
       }
     }
   }
+
+#if !defined(_WIN32)
+  // Options whose only implementation lives under src/platform/windows. Their keys
+  // stay valid so an existing config file loads unchanged, but accepting a value
+  // without saying it is ignored would look like a working feature.
+  void
+  warn_unsupported_platform_options() {
+    const auto warn = [](const char *option, const char *reason) {
+      BOOST_LOG(warning) << "Option ["sv << option << "] has no Linux implementation ("sv << reason << "); the value is kept but ignored"sv;
+    };
+    if (config::audio.keep_sink_default) warn("keep_sink_default", "the previous default sink is not restored after streaming");
+    if (config::audio.mat_live) warn("mat_live", "there is no MAT capture helper");
+    if (config::nvhttp.usb_wired_streaming_enabled) warn("usb_wired_streaming_enabled", "USB over usbmux is a Windows client transport");
+    if (config::video.wgc_disable_secure_desktop) warn("wgc_disable_secure_desktop", "there is no Desktop Duplication/WGC capture");
+    if (config::video.vdd_privacy_screen) {
+      warn("vdd_privacy_screen", "turning the physical screen off or showing privacy artwork has no Linux backend; the physical screen stays on");
+      warn("vdd_privacy_image", "there is no privacy-screen compositor on Linux");
+    }
+    if (config::nvhttp.remote_connect_enabled.value_or(false)) {
+      warn("remote_connect_enabled", "the bundled EasyTier runtime is Windows-only; enrollment replies with an installation error");
+    }
+    if (config::sunshine.pin_prompt != "fullscreen") warn("pin_prompt", "the control panel is a Windows tray app");
+  }
+#endif
 
   int
   parse(int argc, char *argv[]) {
@@ -2088,6 +2098,10 @@ namespace config {
     }
 #endif
 
+#if !defined(_WIN32)
+    warn_unsupported_platform_options();
+#endif
+
     return 0;
   }
 
@@ -2128,9 +2142,6 @@ namespace config {
       // 更新配置项，同时检查是否有变化
       bool hasChanged = false;
       for (const auto &[key, value] : updates) {
-        if (key.starts_with("remote_connect_")) {
-          return false;
-        }
         auto it = configMap.find(key);
         if (value.empty() || value == "null") {
           // 空值则删除该配置项
@@ -2210,8 +2221,6 @@ namespace config {
     }
   }
 
-  const std::unordered_map<std::string, std::string> &startup_overrides() { return command_line_config_overrides; }
-
   std::optional<std::map<std::string, std::string>>
   get_effective_config_snapshot() {
     auto snapshot = get_config_snapshot();
@@ -2263,7 +2272,6 @@ namespace config {
       static const auto protectedFields = [] {
         std::set<std::string> fields {
           "session_binding",
-          "service_token_uiaccess",
           "vdd_keep_enabled",  // 由系统托盘控制，不通过Web UI修改
           "vdd_headless_create",  // 由系统托盘控制，不通过Web UI修改
           "tray_locale",  // 由系统托盘控制，不通过Web UI修改
@@ -2291,7 +2299,7 @@ namespace config {
       // 收集传入的配置（跳过只读字段和受保护字段）
       for (const auto &[key, value] : fullConfig) {
         // 跳过只读字段
-        if (readonlyFields.count(key) || key.starts_with("remote_connect_")) {
+        if (readonlyFields.count(key)) {
           continue;
         }
         // 跳过受保护字段（稍后用本地值覆盖）

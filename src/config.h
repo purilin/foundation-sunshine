@@ -21,7 +21,6 @@
 
 #include "nvenc/nvenc_config.h"
 #include "config_session_binding.h"
-#include "config_service_token_uiaccess.h"
 
 namespace config {
   // track modified config options
@@ -202,6 +201,11 @@ namespace config {
     bool usb_forwarding_enabled;
     std::uint16_t usb_forwarding_port;  // 0: main port + 7; otherwise explicit override
     bool usb_wired_streaming_enabled;  // Windows VoidLink usbmux streaming
+    std::optional<bool> remote_connect_enabled;
+    std::string remote_connect_virtual_ip;
+    std::string remote_connect_network_name;
+    std::string remote_connect_network_secret;
+    std::string remote_connect_peer;
 
     std::string external_ip;  ///< legacy single public address; external_endpoints wins when both are set
     std::string external_endpoints;  ///< public endpoints, `host[:port]` separated by commas
@@ -303,7 +307,6 @@ namespace config {
     // Capture-session policy: 0 (default) selects the automatic console/RDP
     // policy; 1 selects the console. GUI identity is selected separately.
     config_session_binding::mode_e session_binding;
-    bool service_token_uiaccess;
 
     std::string log_file;
     bool restore_log;  // 是否恢复日志文件（true=恢复，false=覆盖）
@@ -353,9 +356,6 @@ namespace config {
 
   std::optional<std::map<std::string, std::string>>
   get_config_snapshot();
-
-  // Immutable once configuration parsing finishes, before services start.
-  const std::unordered_map<std::string, std::string> &startup_overrides();
 
   /** Overlay immutable startup command-line values on a newly read configuration. */
   template <typename Settings>

@@ -96,20 +96,13 @@ namespace proc {
         _apps(std::move(apps)) {}
 
     int
-    execute_if_idle(const ctx_t &app, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
+    execute(int app_id, std::shared_ptr<rtsp_stream::launch_session_t> launch_session);
 
     /**
      * @return `_app_id` if a process is running, otherwise returns `0`
      */
     int
     running();
-
-    /**
-     * @brief Whether the current app runs no process of its own, like the Desktop entry or a detached
-     *        command. Ending its stream is what ends it.
-     */
-    bool
-    placebo_running() const;
 
     ~proc_t();
 

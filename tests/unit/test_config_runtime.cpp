@@ -7,7 +7,6 @@
  * (crashing with 0xC0000005 on CI). Running them in their own process keeps
  * the coverage without a subprocess or cross-suite state leakage.
  */
-#include <algorithm>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
@@ -18,16 +17,11 @@
 #include <system_error>
 #include <vector>
 
-#ifdef _WIN32
-  #include <windows.h>
-#endif
-
 #include <gtest/gtest.h>
 #include <nlohmann/json.hpp>
 
 #include "src/config.h"
 #include "src/display_device/display_device.h"
-#include "src/doctor/doctor.h"
 #include "src/globals.h"
 #include "src/platform/common.h"
 
@@ -83,7 +77,7 @@ namespace {
 
 TEST(ConfigRuntime, ArtworkPathSurvivesFullAndPartialSavesAndClientUpdates) {
   temporary_clients_config_t file;
-  const std::string path = R"(C:\我的图片\串流 背景 #1.jpg)";
+  const std::string path = R"(C:\Pictures\poster #1.jpg)";
   ASSERT_TRUE(config::update_full_config({ { "vdd_privacy_image", path } }));
   EXPECT_EQ(config::parse_config(file.read()).at("vdd_privacy_image"), path);
   ASSERT_TRUE(config::update_config({ { "sunshine_name", "edited" } }));
@@ -159,12 +153,7 @@ TEST(ConfigRuntime, FullSettingsSaveKeepsLocalRemoteConnectionSettings) {
     { "remote_connect_network_name", "local-network" },
     { "remote_connect_network_secret", "fixture-only" },
   };
-  {
-    std::ofstream legacy(config::sunshine.config_file, std::ios::app);
-    for (const auto &[key, value] : local_settings) {
-      legacy << key << " = " << value << "\n";
-    }
-  }
+  ASSERT_TRUE(config::update_config(local_settings));
   ASSERT_TRUE(config::update_full_config({
     { "sunshine_name", "updated" },
     { "remote_connect_network_name", "different-name" },
@@ -185,10 +174,8 @@ TEST(ConfigRuntime, PartialSettingsSaveRetainsExistingNullRemoteConnectionSettin
   EXPECT_EQ(saved.at("sunshine_name"), "updated");
   EXPECT_EQ(saved.at("remote_connect_peer"), "null");
 
-  EXPECT_FALSE(config::update_config({ { "remote_connect_peer", "" } }));
-  EXPECT_FALSE(config::update_config({ { "remote_connect_peer", "stale" } }));
-  ASSERT_TRUE(config::update_full_config({ { "remote_connect_peer", "stale" } }));
-  EXPECT_EQ(config::parse_config(config_file.read()).at("remote_connect_peer"), "null");
+  ASSERT_TRUE(config::update_config({ { "remote_connect_peer", "null" } }));
+  EXPECT_FALSE(config::parse_config(config_file.read()).contains("remote_connect_peer"));
 }
 
 TEST(ConfigRuntime, VpeSwitchPersistsAndCanBeDisabledWithoutChangingOtherAmdSettings) {
@@ -371,29 +358,4 @@ TEST(ConfigRuntime, CalibrationSaveUnderOverrideKeepsThePersistedList) {
   // Reload without the override.
   ASSERT_EQ(temporary_config.parse({}), 0);
   EXPECT_EQ(nlohmann::json::parse(config::get_clients_config()), persisted);
-}
-
-TEST(ConfigRuntime, SavedTelemetryAndGuideStateAreRecognizedAtStartup) {
-  temporary_clients_config_t temporary_config;
-  const std::map<std::string, std::string> settings {
-    { "telemetry_consent", "off" },
-    { "telemetry_errors", "off" },
-    { "guide_closed", "2026.1124" },
-    { "guide_done", "intro,account" },
-    { "guide_finished", "false" },
-    { "guide_active", "phone@1795478400" },
-    { "setup_wizard_completed", "true" },
-    { "telemetry_error", "off" },  // misspelled key
-  };
-  ASSERT_TRUE(config::update_full_config(settings));
-  ASSERT_EQ(temporary_config.parse({ config::sunshine.config_file }), 0);
-  const auto snapshot = config::get_config_snapshot();
-  ASSERT_TRUE(snapshot);
-  EXPECT_EQ(*snapshot, settings);
-
-  const auto problems = doctor::config_problems();
-  for (const auto &[key, _] : settings) {
-    const auto message = "Unrecognized configurable option [" + key + "]";
-    EXPECT_EQ(std::ranges::find(problems, message) != problems.end(), key == "telemetry_error") << key;
-  }
 }

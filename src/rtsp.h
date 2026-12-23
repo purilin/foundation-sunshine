@@ -77,9 +77,6 @@ namespace rtsp_stream {
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
     std::shared_ptr<std::atomic_bool> privacy_lease;
-    // One per launch, even when the same client reconnects. Deferred display
-    // requests observe this weakly across the RTSP handoff to the video stream.
-    std::shared_ptr<std::atomic_bool> display_request_alive = std::make_shared<std::atomic_bool>(true);
 
     bool host_audio;
     std::string unique_id;
@@ -209,20 +206,6 @@ namespace rtsp_stream {
    */
   bool
   session_starting_or_active();
-
-  /**
-   * @brief Check whether an NVHTTP launch or resume is being prepared, or a ticket awaits its RTSP handshake:
-   *        such a stream owns the display from its first display step.
-   */
-  bool
-  session_starting();
-
-  /**
-   * @brief Check whether a stopped session is still being joined: it has left the session table, but
-   *        the display decision of its join is still pending.
-   */
-  bool
-  sessions_being_joined();
 
   /**
    * @brief Terminates all streaming sessions on the RTSP execution context.

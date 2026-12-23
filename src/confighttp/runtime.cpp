@@ -59,7 +59,6 @@ namespace confighttp::runtime {
         response_json["status_code"] = 200;
         response_json["status_message"] = "Success";
         response_json["total_sessions"] = sessions_info.size();
-        response_json["local_runtime_allowed"] = is_local(request);
 
         json sessions_array = json::array();
 
@@ -97,7 +96,7 @@ namespace confighttp::runtime {
 
         BOOST_LOG(verbose) << "Config API: Runtime sessions info requested, returned " << sessions_info.size() << " sessions";
 
-        write_json(response, web::StatusCode::ok, response_json);
+        response->write(response_json.dump());
         response->close_connection_after_response = true;
       }
       catch (const std::exception &e) {
@@ -151,11 +150,10 @@ namespace confighttp::runtime {
           { "success", true },
           { "status_code", 200 },
           { "status_message", "Success" },
-#ifdef _WIN32
+          // Both platforms can report it: Windows from its capture pipeline, and
+          // Linux from the avcodec session (an empty pipeline list means no HDR
+          // session is active rather than "unsupported").
           { "available", true },
-#else
-          { "available", false },
-#endif
           { "configured_analysis_mode", config::video.hdr_luminance_analysis },
           { "configured_conversion_mode", config::video.capture_compute_shader },
           { "configured_hdr_backend", enhancement_status.value("selected_backend", std::string {}) },

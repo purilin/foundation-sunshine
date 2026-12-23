@@ -18,14 +18,24 @@ namespace platf::privacy_screen::detail {
   enum class cursor_clip_e {
     game_limit,
     session_limit,
-    confine_to_capture
+    confine_to_vdd
   };
 
   inline cursor_clip_e
-  cursor_clip_action(const bounds_t &current, const bounds_t &desktop, const bounds_t &capture, bool owned) {
-    if (current == capture && owned) return cursor_clip_e::session_limit;
-    if (current == desktop && current != capture) return cursor_clip_e::confine_to_capture;
+  cursor_clip_action(const bounds_t &current, const bounds_t &desktop, const bounds_t &vdd, bool owned) {
+    if (current == vdd && owned) return cursor_clip_e::session_limit;
+    if (current == desktop && current != vdd) return cursor_clip_e::confine_to_vdd;
     return cursor_clip_e::game_limit;
+  }
+
+  inline bool
+  has_separate_outputs(const std::optional<bounds_t> &capture, const layout_t &covered) {
+    // A headless host has nothing to cover. Keep monitoring for a hot-plug.
+    if (!capture) return false;
+    return std::none_of(covered.begin(), covered.end(), [&](const auto &screen) {
+      return screen.left < capture->right && screen.right > capture->left &&
+             screen.top < capture->bottom && screen.bottom > capture->top;
+    });
   }
 
   inline bounds_t

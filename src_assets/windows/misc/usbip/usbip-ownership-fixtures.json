@@ -73,16 +73,6 @@
     "replaceable": false
   },
   {
-    "name": "slim-with-orphan-extras",
-    "version": "0.9.8.1",
-    "extras": true,
-    "receipt": true,
-    "legacy": false,
-    "present": true,
-    "ownership": "managed",
-    "replaceable": false
-  },
-  {
     "name": "absent",
     "version": "",
     "extras": false,

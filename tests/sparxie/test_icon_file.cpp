@@ -6,8 +6,7 @@
 #include <gtest/gtest.h>
 
 namespace {
-  #include "test_paths.h"
-namespace fs = std::filesystem;
+  namespace fs = std::filesystem;
 
   // The decoder of the host for PNG (and JPEG) pictures; the platform decoder is not needed for the fixtures.
   sparxie::Rgba
@@ -102,7 +101,7 @@ TEST(IconFile, APeExecutableWithOnlyBitmapIconsGivesTheBestBitmap) {
 }
 
 TEST(IconFile, ThePeIconIsReadFromAFileWithoutReadingTheWholeProgram) {
-  const fs::path dir = sparxie_test_root() / "sparxie-icon-pe";
+  const fs::path dir = fs::temp_directory_path() / "sparxie-icon-pe";
   fs::remove_all(dir);
   fs::create_directories(dir);
   const fs::path exe = dir / "Game.exe";

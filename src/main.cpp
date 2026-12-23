@@ -7,7 +7,6 @@
 #include <chrono>
 #include <codecvt>
 #include <csignal>
-#include <filesystem>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -54,6 +53,10 @@
   #include "platform/windows/misc.h"
   #include "platform/windows/win_dark_mode.h"
   #include "spatial_audio/mat_capture_process.h"
+#else
+  #ifdef SUNSHINE_CLIPBOARD_HOST
+    #include "clipboard_host.h"
+  #endif
 #endif
 
 #ifdef _WIN32
@@ -506,17 +509,6 @@ main(int argc, char *argv[]) {
     return fn->second(argv[0], config::sunshine.cmd.argc, config::sunshine.cmd.argv);
   }
 
-#ifdef _WIN32
-  // Setup clears this marker only after the migrated state is ready.
-  std::error_code migration_error;
-  if (std::filesystem::exists(platf::appdata().parent_path() / ".remote-connect-migration-pending", migration_error) || migration_error) {
-    BOOST_LOG(error) << "EasyTier configuration migration is pending. Rerun Sunshine Setup to complete the upgrade.";
-    // The Windows atexit handler uses this value as the process exit code.
-    g_final_exit_code.store(1, std::memory_order_release);
-    return 1;
-  }
-#endif
-
   // Crash-loop protection (src/gpu_driver_guard.h): how the last runs ended decides whether this start is in the safe mode. It comes before the test switch below so
   // a crash that is made on purpose counts like a real one. The versions of the graphics drivers go to the crash handlers from a thread of its own (the system inventory).
   // both live for the whole process: the thread below may be let go while it still reads them
@@ -649,10 +641,20 @@ main(int argc, char *argv[]) {
   auto shutdown_event = mail::man->event<bool>(mail::shutdown);
   on_signal(SIGINT, [shutdown_event]() {
     shutdown_event->raise(true);
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+    // The main thread may be parked in the tray event loop; wake it so the
+    // graceful shutdown path can proceed before the forced watchdog fires.
+    // Guarded like every other call site: with SUNSHINE_TRAY=0 (Windows, where
+    // the GUI agent owns the tray) system_tray::end_tray() is not compiled.
+    system_tray::end_tray();
+#endif
   });
 
   on_signal(SIGTERM, [shutdown_event]() {
     shutdown_event->raise(true);
+#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
+    system_tray::end_tray();
+#endif
   });
 
 #ifdef _WIN32
@@ -853,6 +855,10 @@ main(int argc, char *argv[]) {
   }
 #endif
 
+#ifdef SUNSHINE_CLIPBOARD_HOST
+  clipboard_host::start();
+#endif
+
   telemetry::host_ready();
   // An exit that was already asked for (a required listener failed during the probe sets the event directly) must not look ready.
   if (!shutdown_event->peek()) {
@@ -881,6 +887,10 @@ main(int argc, char *argv[]) {
 #endif
 
   client_fingerprint_deinit_guard.reset();
+
+#ifdef SUNSHINE_CLIPBOARD_HOST
+  clipboard_host::stop();
+#endif
 
   // Stop outbound callbacks before joining inbound servers. This cancels
   // queued tests while their response objects are still valid.

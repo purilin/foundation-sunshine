@@ -12,13 +12,16 @@
 #include "src/confighttp/common.h"
 #include "src/confighttp/usbip_root_helper.h"
 #include "src/display_device/session.h"
+#include "src/display_device/vdd_utils.h"
 #include "src/entry_handler.h"
 #include "src/file_handler.h"
-#include "src/log_generation.h"
 #include "src/logging.h"
+#include "src/platform/common.h"
 #include "src/rtsp.h"
 #include "src/spatial_audio/mat_live_status.h"
-#include "src/uuid.h"
+#ifndef _WIN32
+  #include "src/platform/linux/mic_status.h"
+#endif
 #ifdef _WIN32
   #include "src/spatial_audio/mat_capture_process.h"
 #endif
@@ -34,12 +37,9 @@
 #include <filesystem>
 #include <fstream>
 #ifdef _WIN32
-  #include "src/display_device/vdd_utils.h"
   #include "src/platform/windows/mic_write.h"
   #include "src/platform/windows/misc.h"
   #include "src/platform/windows/vulkan_hdr_bridge_session.h"
-  // Windows RPC defines uuid_t as a macro after src/uuid.h has been included.
-  #undef uuid_t
 #endif
 
 using namespace std::literals;
@@ -55,8 +55,6 @@ namespace confighttp::diagnostics {
      * @brief Snapshot of log cache state, swapped atomically via shared_ptr.
      */
     struct LogCacheSnapshot {
-      std::uint64_t file_generation = 0;  ///< File opened by the logging backend
-      std::string generation;  ///< Changes on host restart or observed log replacement
       std::shared_ptr<const std::string> content;  ///< Cached log content (nullptr in offset-only mode)
       std::uintmax_t file_size = 0;  ///< Actual file size on disk when snapshot was taken
       std::intmax_t mtime_ns = 0;  ///< File mtime when snapshot was taken
@@ -149,7 +147,6 @@ namespace confighttp::diagnostics {
 
       static std::atomic<std::shared_ptr<const LogCacheSnapshot>> log_cache;
 
-      const auto file_generation = logging::file_generation.load();
       // Check file status
       std::error_code ec;
       auto current_size = std::filesystem::file_size(log_path, ec);
@@ -166,20 +163,16 @@ namespace confighttp::diagnostics {
 
       // Refresh cache if file changed
       auto snapshot = log_cache.load();
-      const bool same_file = snapshot && snapshot->file_generation == file_generation;
-      const bool cache_stale = !same_file || current_size != snapshot->file_size || current_mtime_ns != snapshot->mtime_ns;
+      const bool cache_stale = !snapshot || current_size != snapshot->file_size || current_mtime_ns != snapshot->mtime_ns;
       if (cache_stale) {
         auto new_snap = std::make_shared<LogCacheSnapshot>();
-        const bool appended = same_file && current_size > snapshot->file_size;
-        new_snap->file_generation = file_generation;
-        new_snap->generation = appended ? snapshot->generation : uuid_util::uuid_t::generate().string();
         new_snap->file_size = current_size;
         new_snap->mtime_ns = current_mtime_ns;
 
         if (current_size <= MAX_LOG_CACHE_SIZE) {
           // --- Cached mode: file fits in memory ---
           std::shared_ptr<const std::string> new_content;
-          if (appended && snapshot->content && snapshot->file_size > 0) {
+          if (snapshot && snapshot->content && snapshot->file_size > 0 && current_size > snapshot->file_size) {
             new_content = try_incremental_log_read(log_path, snapshot->file_size, current_size, snapshot->content);
           }
           if (!new_content) {
@@ -213,17 +206,6 @@ namespace confighttp::diagnostics {
         }
       }
 
-      // Never label bytes read across a rotation as a delta. The next poll
-      // will fetch the replacement file with the last successful cursor.
-      const auto rotated = [&] {
-        if (snapshot->file_generation == logging::file_generation.load()) {
-          return false;
-        }
-        response->write(web::StatusCode::service_unavailable, "Log rotated during read");
-        return true;
-      };
-      if (rotated()) return;
-
       // Parse client offset
       std::uintmax_t client_offset = 0;
       try {
@@ -242,12 +224,6 @@ namespace confighttp::diagnostics {
 
       web::CaseInsensitiveMultimap headers;
       headers.emplace("Content-Type", "text/plain; charset=utf-8");
-      // Check before the 304 path: the new log may already be as large as the old one.
-      const auto generation = request->header.find("X-Log-Generation");
-      if (generation != request->header.end() && generation->second != snapshot->generation) {
-        client_offset = 0;
-      }
-      headers.emplace("X-Log-Generation", snapshot->generation);
       headers.emplace("X-Log-Size", std::to_string(snapshot->file_size));
       headers.emplace("X-Frame-Options", "DENY");
       headers.emplace("Content-Security-Policy", "frame-ancestors 'none';");
@@ -279,7 +255,6 @@ namespace confighttp::diagnostics {
           if (delta_size <= MAX_RESPONSE_SIZE) {
             auto data = read_file_range(log_path, client_offset, delta_size);
             if (data) {
-              if (rotated()) return;
               headers.emplace("X-Log-Range", "incremental");
               response->write(web::StatusCode::ok, *data, headers);
               return;
@@ -290,7 +265,6 @@ namespace confighttp::diagnostics {
         auto tail_len = std::min(snapshot->file_size, MAX_RESPONSE_SIZE);
         auto tail_start = snapshot->file_size - tail_len;
         auto tail = read_file_range(log_path, tail_start, tail_len);
-        if (rotated()) return;
         if (!tail) {
           response->write(web::StatusCode::internal_server_error, "Failed to read log file");
           return;
@@ -432,12 +406,28 @@ namespace confighttp::diagnostics {
                                 { "input_frames", status.input_frames },
                               });
 #else
+      const auto status = platf::linux_mic_redirect_status();
       send_response(response, nlohmann::json {
                                 { "success", true },
-                                { "configured_backend", "disabled" },
-                                { "active_backend", "" },
-                                { "state", "unsupported" },
-                                { "component_available", false },
+                                { "configured_backend", status.configured_backend },
+                                { "active_backend", status.active_backend },
+                                { "fallback_reason", status.fallback_reason },
+                                { "component_available", status.component_available },
+                                { "online", status.online },
+                                { "device_created", status.device_created },
+                                { "host_streaming", status.host_streaming },
+                                { "generation", 0 },
+                                { "state", status.state },
+                                { "buffered_bytes", status.buffered_frames * 2 },
+                                { "buffered_capacity", status.buffered_capacity },
+                                { "underruns", 0 },
+                                { "dropped_frames", status.dropped_frames },
+                                { "submit_errors", 0 },
+                                { "last_error", status.last_error },
+                                { "error_code", status.error_code },
+                                { "input_peak", 0.0 },
+                                { "input_active_ms", status.input_active_ms },
+                                { "input_frames", status.input_frames },
                               });
 #endif
     }
@@ -636,6 +626,7 @@ namespace confighttp::diagnostics {
       running.open = false;
       return result;
     }
+#endif
 
     void
     getVddStatus(resp_https_t response, req_https_t request) {
@@ -654,7 +645,6 @@ namespace confighttp::diagnostics {
                                 { "version_supported", false },
                               });
     }
-#endif
 
 #ifdef _WIN32
     void
@@ -750,8 +740,10 @@ namespace confighttp::diagnostics {
     server.resource["^/api/microphone/status$"]["GET"] = getMicrophoneStatus;
     server.resource["^/api/audio/devices$"]["GET"] = getAudioDevices;
     server.resource["^/api/mat/status$"]["GET"] = getMatLiveStatus;
-#ifdef _WIN32
+    // Virtual display status is cross-platform (the Linux backend reports
+    // its own readiness); the Vulkan HDR bridge stays Windows-only.
     server.resource["^/api/vdd/status$"]["GET"] = getVddStatus;
+#ifdef _WIN32
     server.resource["^/api/usbip-root/status$"]["GET"] = getUsbipRootStatus;
     server.resource["^/api/usbip-root/repair$"]["POST"] = repairUsbipRoot;
 #endif

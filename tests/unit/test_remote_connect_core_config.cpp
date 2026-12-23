@@ -147,9 +147,6 @@ TEST(RemoteConnectCoreConfig, TheConfigTellsTheCoreToCheckDeviceKeys) {
   EXPECT_TRUE(line_of(config, "ipv4 = \"100.64.10.1/24\"").has_value()) << config;
   EXPECT_TRUE(line_of(config, "hostname = \"Sunshine\"").has_value()) << config;
 
-  EXPECT_TRUE(line_of(config, "enable_ipv6 = true").has_value()) << config;
-  EXPECT_TRUE(line_of(config, "listeners = [\"tcp://0.0.0.0:0\", \"udp://0.0.0.0:0\"]").has_value()) << config;
-
   // Nothing may be relayed for another node, and nothing is proxied by the
   // operating system.
   EXPECT_TRUE(line_of(config, "p2p_only = true").has_value()) << config;
@@ -208,12 +205,4 @@ TEST(RemoteConnectCoreConfig, ValuesAreWrittenAsTomlStrings) {
   // Backslashes are escaped, so a path handed over with them reads back the
   // same; Sunshine writes the path with forward slashes all the same.
   EXPECT_TRUE(line_of(config, "credential_file = \"C:\\\\Users\\\\o'brien\\\\Sunshine\\\\remote-credentials.json\"").has_value()) << config;
-}
-
-TEST(RemoteConnectCoreConfig, ManagedAdapterNameIsAnEasyTierFlag) {
-  auto value = example();
-  value.device_name = "Sunshine-ET-test";
-  const auto rendered = render_config(value, {});
-  ASSERT_TRUE(rendered);
-  EXPECT_NE(rendered->find("[flags]\ndev_name = \"Sunshine-ET-test\"\n"), std::string::npos);
 }

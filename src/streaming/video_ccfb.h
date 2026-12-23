@@ -2,7 +2,6 @@
 
 #include <algorithm>
 #include <array>
-#include <atomic>
 #include <chrono>
 #include <cstdint>
 #include <mutex>
@@ -26,76 +25,6 @@ namespace streaming {
       std::optional<span_t> peak_regular, peak_idr;
     };
 
-    // Two settled 250ms send cohorts, with a 250ms feedback grace period.
-    // These are diagnostic samples, not a congestion decision or final loss.
-    static constexpr auto observation_interval = std::chrono::milliseconds { 250 };
-    struct cohort_t {
-      bool retained = false;
-      std::uint64_t sent {}, covered {}, received {}, ce {}, timed {};
-      std::uint64_t submitted_bytes {}, confirmed_bytes {};
-    };
-    struct observation_t {
-      cohort_t earlier, recent;
-      std::optional<double> newest_covered_submit_age_ms, relative_delay_change_ms;
-    };
-
-    // Read the existing bounded ledger. Never refresh coverage on a duplicate
-    // report or treat a slot overwritten before observation as a zero-loss sample.
-    observation_t
-    observe(clock::time_point now) const {
-      std::lock_guard lock(mutex_);
-      observation_t result;
-      const auto end = now - observation_interval;
-      const auto middle = end - observation_interval;
-      const auto begin = middle - observation_interval;
-      const auto retained = [&](auto start) {
-        return first_submit_ && *first_submit_ <= start &&
-               (!last_evicted_submit_ || *last_evicted_submit_ < start);
-      };
-      result.earlier.retained = retained(begin);
-      result.recent.retained = retained(middle);
-      std::optional<clock::time_point> newest_covered;
-      const packet_t *anchor = nullptr;
-      double earlier_sum = 0, recent_sum = 0;
-      for (const auto &pkt : packets_) {
-        if (!pkt.sent || pkt.submitted_at > now) continue;
-        if (pkt.covered && (!newest_covered || pkt.submitted_at > *newest_covered)) newest_covered = pkt.submitted_at;
-        if (pkt.submitted_at < begin || pkt.submitted_at >= end) continue;
-        const bool recent = pkt.submitted_at >= middle;
-        auto &cohort = recent ? result.recent : result.earlier;
-        ++cohort.sent;
-        cohort.covered += pkt.covered;
-        cohort.received += pkt.received;
-        cohort.ce += pkt.ce;
-        cohort.submitted_bytes += pkt.payload_bytes;
-        if (pkt.received) cohort.confirmed_bytes += pkt.payload_bytes;
-        if (!pkt.timed) continue;
-        ++cohort.timed;
-        if (!anchor) anchor = &pkt;
-        const double rx_ms = std::int32_t(pkt.arrival - anchor->arrival) * (1000.0 / 65536);
-        const double tx_ms = std::chrono::duration<double, std::milli>(pkt.submitted_at - anchor->submitted_at).count();
-        (recent ? recent_sum : earlier_sum) += rx_ms - tx_ms;
-      }
-      if (newest_covered) result.newest_covered_submit_age_ms = std::chrono::duration<double, std::milli>(now - *newest_covered).count();
-      if (result.earlier.retained && result.recent.retained && result.earlier.timed && result.recent.timed) {
-        result.relative_delay_change_ms = recent_sum / result.recent.timed - earlier_sum / result.earlier.timed;
-      }
-      return result;
-    }
-
-    std::optional<observation_t>
-    observe_if_due(clock::time_point now) {
-      // Lock-free cadence stamp. The CAS lets only one caller claim a due sample;
-      // observe() still locks the ledger that the send thread writes.
-      auto due = next_observation_.load(std::memory_order_relaxed);
-      const auto next = (now + observation_interval).time_since_epoch().count();
-      if (now.time_since_epoch().count() < due ||
-          !next_observation_.compare_exchange_strong(due, next, std::memory_order_relaxed)) {
-        return {};
-      }
-      return observe(now);
-    }
-
     void
     prepare(std::uint64_t seq, std::size_t count, std::uint64_t frame, bool idr, std::uint64_t parity_begin) {
       std::lock_guard lock(mutex_);
@@ -107,17 +36,14 @@ namespace streaming {
       }
       for (std::size_t i = 0; i < count; ++i) {
         auto number = seq + i;
-        auto &pkt = packets_[number % packets_.size()];
-        if (pkt.sent && (!last_evicted_submit_ || pkt.submitted_at > *last_evicted_submit_)) last_evicted_submit_ = pkt.submitted_at;
-        pkt = { number + 1, frame, last_rts_, number >= parity_begin };
+        packets_[number % packets_.size()] = { number + 1, frame, last_rts_, number >= parity_begin };
       }
       newest_ = seq + count - 1;
     }
 
     void
-    submitted(std::uint64_t seq, std::size_t count, clock::time_point now, std::size_t payload_bytes) {
+    submitted(std::uint64_t seq, std::size_t count, clock::time_point now) {
       std::lock_guard lock(mutex_);
-      if (count && !first_submit_) first_submit_ = now;
       for (std::size_t i = 0; i < count; ++i) {
         auto &pkt = packets_[(seq + i) % packets_.size()];
         auto &f = frames_[pkt.frame % frames_.size()];
@@ -125,8 +51,6 @@ namespace streaming {
         ++f.sent;
         f.last_tx = now;
         pkt.sent = true;
-        pkt.submitted_at = now;
-        pkt.payload_bytes = payload_bytes;
         ++stats_.sent;
         stats_.covered += pkt.covered;
         stats_.received += pkt.received;
@@ -147,12 +71,7 @@ namespace streaming {
     }
 
     std::optional<stats_t>
-    feedback(std::string_view payload, clock::time_point now, clock::duration log_interval = std::chrono::seconds(5),
-      bool *matched_out = nullptr) {
-      // Report a valid ledger match even when aggregate stats are rate-limited.
-      if (matched_out) {
-        *matched_out = false;
-      }
+    feedback(std::string_view payload, clock::time_point now) {
       auto p = reinterpret_cast<const std::uint8_t *>(payload.data());
       if (!ccfbValid(p, payload.size())) return {};
       std::lock_guard lock(mutex_);
@@ -196,17 +115,12 @@ namespace streaming {
         if (pkt.sent) record_time(f, pkt.arrival);
       }
       if (!matched) return {};
-      if (matched_out) {
-        *matched_out = true;
-      }
       if (!older) {
         last_rts_ = rts;
         last_report_seq_ = std::max(last_report_seq_, std::min<std::uint64_t>(begin + count - 1, newest_));
       }
       if (now < next_log_) return {};
-      // Only diagnostic publication is throttled; every valid report above
-      // still updates the ledger. This interval is not a control-loop period.
-      next_log_ = now + log_interval;
+      next_log_ = now + std::chrono::seconds(5);
       auto window = stats_;
       stats_.peak_regular.reset();
       stats_.peak_idr.reset();
@@ -219,8 +133,6 @@ namespace streaming {
       std::optional<std::uint32_t> earliest_rts;
       bool parity, covered {}, received {}, ce {}, timed {}, sent {};
       std::uint32_t arrival {};
-      clock::time_point submitted_at {};
-      std::size_t payload_bytes {};
     };
     struct frame_t {
       std::uint64_t frame {};
@@ -250,13 +162,11 @@ namespace streaming {
       if (!peak || span.rx_ms - span.tx_ms > peak->rx_ms - peak->tx_ms) peak = span;
     }
     std::array<packet_t, 16384> packets_ {};
-    mutable std::mutex mutex_;
-    std::optional<clock::time_point> first_submit_, last_evicted_submit_;
+    std::mutex mutex_;
     std::array<frame_t, 512> frames_ {};
     std::uint64_t newest_ {}, last_report_seq_ {};
     std::optional<std::uint32_t> last_rts_;
     clock::time_point next_log_ {};
-    std::atomic<std::int64_t> next_observation_ { 0 };
     stats_t stats_;
   };
 }  // namespace streaming

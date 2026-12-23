@@ -8,7 +8,6 @@
 #include <gtest/gtest.h>
 #include <string>
 #include <tuple>
-#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   void
@@ -119,7 +118,7 @@ namespace {
 }  // namespace
 
 TEST(Vendor, HonkaiImpact3rdRegistryAndBiz) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-hi3";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-hi3";
   fs::remove_all(base);
   fs::path cn = base / "bh3-cn";
   touch_file(cn / "BH3.exe");
@@ -156,7 +155,7 @@ TEST(Vendor, HonkaiImpact3rdRegistryAndBiz) {
 }
 
 TEST(Vendor, WutheringWavesLauncherRecordAndSdkTree) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-wuwa";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-wuwa";
   fs::remove_all(base);
   sparxie::MemoryRegistry reg;
   const fs::path cn = wuwa_root(base, "wuwa-cn", "10003");
@@ -181,7 +180,7 @@ TEST(Vendor, WutheringWavesLauncherRecordAndSdkTree) {
 }
 
 TEST(Vendor, NteLauncherConfigNamesTheChannel) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-nte";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-nte";
   fs::remove_all(base);
   sparxie::MemoryRegistry reg;
   const fs::path cn = nte_root(base, "nte-cn", "publish_ob");
@@ -208,7 +207,7 @@ TEST(Vendor, NteLauncherConfigNamesTheChannel) {
 }
 
 TEST(Vendor, EndfieldSdkdataAndArknightsYostarRecord) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-hg";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-hg";
   fs::remove_all(base);
   sparxie::MemoryRegistry reg;
   const fs::path cn = endfield_root(base, "endfield-cn", "sdk_hgsdk_config.ini", false);
@@ -238,7 +237,7 @@ TEST(Vendor, EndfieldSdkdataAndArknightsYostarRecord) {
 }
 
 TEST(Vendor, EndfieldDirectLaunchUsesOfficialLauncherForEveryOfficialChannel) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-endfield-launch";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-endfield-launch";
   fs::remove_all(base);
   sparxie::HostEnv env = env_at(base);
   env.process_running = [](const std::vector<std::string> &) { return false; };
@@ -261,7 +260,7 @@ TEST(Vendor, EndfieldDirectLaunchUsesOfficialLauncherForEveryOfficialChannel) {
 
 // Endfield's direct start is the Collapse Launcher plugin's method: the launcher shipped with the host creates the game under a suspended Games.exe parent.
 TEST(Vendor, EndfieldDirectLaunchIsTheDecoyParentMethodThroughTheShippedLauncher) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-endfield-decoy";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-endfield-decoy";
   fs::remove_all(base);
   sparxie::HostEnv env = env_at(base);
   sparxie::MemoryRegistry reg;
@@ -323,7 +322,7 @@ TEST(Vendor, EndfieldDirectLaunchIsTheDecoyParentMethodThroughTheShippedLauncher
 }
 
 TEST(Vendor, PgrStaysOpenWithoutARecord) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-pgr";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-pgr";
   fs::remove_all(base);
   sparxie::MemoryRegistry reg;
   const fs::path game = base / "pgr";
@@ -346,7 +345,7 @@ TEST(Vendor, SteamIdsOfEveryStoreBuild) {
 }
 
 TEST(Vendor, SteamFindsTheNestedExeOfWutheringWavesAndNte) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-steam";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-steam";
   fs::remove_all(base);
   const fs::path root = base / "steam";
   fs::path wuwa = root / "steamapps" / "common" / "Wuthering Waves";
@@ -380,7 +379,7 @@ TEST(Vendor, SteamFindsTheNestedExeOfWutheringWavesAndNte) {
 }
 
 TEST(Vendor, EpicManifestCarriesTheAppNameForTheLaunchLink) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-epic";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-epic";
   fs::remove_all(base);
   const fs::path manifests = base / "manifests";
   const fs::path wuwa = base / "epic" / "WutheringWaves";
@@ -405,7 +404,7 @@ TEST(Vendor, EpicManifestCarriesTheAppNameForTheLaunchLink) {
 }
 
 TEST(Vendor, DirectLaunchUsesTheStoresOwnLinksAndTheHypergryphLauncher) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-launch";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-launch";
   fs::remove_all(base);
   sparxie::HostEnv env = env_at(base);
   sparxie::MemoryRegistry reg;
@@ -468,7 +467,7 @@ TEST(Vendor, DirectLaunchUsesTheStoresOwnLinksAndTheHypergryphLauncher) {
 }
 
 TEST(Vendor, LauncherRecordsFindTheHypergryphGames) {
-  const fs::path base = sparxie_test_root() / "sparxie-vendors-launcher-games";
+  const fs::path base = fs::temp_directory_path() / "sparxie-vendors-launcher-games";
   fs::remove_all(base);
   const fs::path cn = base / "hypergryph" / "Hypergryph Launcher";
   const fs::path global = base / "GRYPHLINK";

@@ -8,7 +8,6 @@
 #include "platform/common.h"
 #include "thread_safe.h"
 #include "video_colorspace.h"
-#include "video_idle_policy.h"
 
 #include <boost/smart_ptr/shared_ptr.hpp>
 
@@ -18,7 +17,6 @@
 #include <functional>
 #include <memory>
 #include <optional>
-#include <stop_token>
 #include <string>
 #include <vector>
 
@@ -221,9 +219,6 @@ namespace video {
     std::shared_ptr<streaming::bitrate_budget_t> bitrate_budget;
     std::shared_ptr<streaming::capture_target_t> capture_target;
     bool pin_display = false;  // Require the prepared monitor identity for every capture and recovery.
-    bool allow_vdd_autoselect = false;  // Real streaming sessions only; never encoder probes.
-    // Additional HDR payloads already selected by RTSP.
-    std::uint32_t dynamic_hdr_additional_payloads = 0;
 
     platf::frame_pipeline_policy_t
     effective_frame_pipeline_policy() const {
@@ -273,6 +268,9 @@ namespace video {
     int boost_fps {};
     int window_ms {};
   };
+
+  std::chrono::duration<double, std::milli>
+  minimum_frame_time_for_vrr(int stream_fps, int minimum_fps_target);
 
   input_activity_boost_policy_t
   make_input_activity_boost_policy(const input_activity_boost_config_t &config);
@@ -696,10 +694,6 @@ namespace video {
   std::string
   active_encoder_name();
 
-  /// In-band dynamic HDR capabilities of the selected encoding path.
-  std::uint32_t
-  dynamic_hdr_encoder_caps(const config_t &config);
-
   /**
    * @brief The encoder family of the snapshot the running sessions use, even while a later probe failed or is running (active_encoder_name answers empty then).
    * @return Encoder identifier, or an empty string when no probe ever succeeded.
@@ -713,8 +707,7 @@ namespace video {
     config_t config,
     std::uint64_t channel_data,
     std::optional<safe::mail_raw_t::event_t<dynamic_param_t>> dynamic_param_events = std::nullopt,
-    int packet_size = 0,
-    std::stop_token stop = {});
+    int packet_size = 0);
 
   bool
   validate_encoder(

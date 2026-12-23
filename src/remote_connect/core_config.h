@@ -40,7 +40,6 @@ namespace remote_connect::core_config {
     std::string host_private_key;
     std::string host_public_key;
     std::string credential_file;
-    std::string device_name;
   };
 
   // The core's configuration file in TOML. In secure mode the core admits a

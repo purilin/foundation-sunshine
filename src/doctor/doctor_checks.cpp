@@ -38,6 +38,8 @@
 
   #include "src/display_device/vdd_utils.h"
   #include "src/platform/windows/mic_write.h"
+#else
+  #include "src/platform/linux/mic_status.h"
 #endif
 
 using namespace std::literals;
@@ -216,10 +218,9 @@ namespace doctor {
     std::vector<item_t>
     check_vdd(lang_e lang) {
       vdd_fact_t facts;
+      facts.capture = config::video.capture;
 #ifdef _WIN32
       facts.supported_platform = true;
-      facts.required = config::video.output_name == VDD_NAME ||
-                       (!config::video.output_name.empty() && display_device::get_display_friendly_name(config::video.output_name) == ZAKO_NAME);
       const auto status = display_device::vdd_utils::get_vdd_status();
       facts.installed = status.installed;
       facts.running = status.running;
@@ -320,6 +321,20 @@ namespace doctor {
         facts.checked = true;
         facts.sink_found = true;
         facts.sink = tr(lang, "Sunshine's own null sink, created when a stream starts", "Sunshine 自己的虚拟输出(开始串流时创建)");
+      }
+
+      // Linux answers the microphone half through the PulseAudio null-sink
+      // backend (the Windows side asks the VB-Cable redirect for the same words).
+      facts.mic_checked = true;
+      if (config::audio.stream_mic) {
+        const auto mic = platf::linux_mic_redirect_status();
+        facts.mic_backend = mic.active_backend.empty() ? mic.configured_backend : mic.active_backend;
+        facts.mic_state = mic.state;
+        facts.mic_error = mic.error_code;
+        facts.mic_component = mic.component_available;
+      }
+      else {
+        facts.mic_state = "disabled";
       }
 #endif
       return evaluate_audio(facts, lang);
@@ -422,7 +437,6 @@ namespace doctor {
         snapshot.public_reachability.configured.kind == public_address::kind_e::empty &&
         snapshot.public_reachability.endpoints.empty();
       facts.mesh_verdict = std::string { reachability::to_string(snapshot.mesh.verdict) };
-      facts.mesh_adapter_down = std::ranges::find(snapshot.mesh.reasons, "mesh_adapter_down") != snapshot.mesh.reasons.end();
       for (const auto &e : snapshot.public_reachability.evidence) facts.evidence_kinds.push_back(e.kind);
       for (const auto &e : snapshot.mesh.evidence) facts.evidence_kinds.push_back(e.kind);
       // global unicast IPv6 (2000::/3) of the adapters that are up

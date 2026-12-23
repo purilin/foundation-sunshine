@@ -17,8 +17,7 @@ namespace pyrowave {
 
   class hdr_metadata_producer_t {
   public:
-    bool configure(int format, const SS_HDR_METADATA &source, std::uint16_t target_peak_nits,
-                   std::uint16_t hlg_nominal_peak_nits = 0);
+    bool configure(int format, const SS_HDR_METADATA &source, std::uint16_t target_peak_nits);
     bool enabled() const noexcept { return format_ != 0; }
 
     // Build each frame from the latest valid scene sample, retaining it during

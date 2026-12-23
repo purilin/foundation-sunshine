@@ -5,7 +5,6 @@
 #include <fstream>
 #include <gtest/gtest.h>
 #include <string>
-#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   void
@@ -67,7 +66,7 @@ TEST(Vdf, ParsesEscapesCommentsAndNesting) {
 }
 
 TEST(Steam, SecondLibraryAndGlobalRegion) {
-  const fs::path base = sparxie_test_root() / "sparxie-steam";
+  const fs::path base = fs::temp_directory_path() / "sparxie-steam";
   fs::remove_all(base);
   const SteamTree tree(base);
   sparxie::MemoryRegistry reg;
@@ -92,7 +91,7 @@ TEST(Steam, SecondLibraryAndGlobalRegion) {
 }
 
 TEST(Steam, MissingManifestFindsNothing) {
-  const fs::path base = sparxie_test_root() / "sparxie-steam-empty";
+  const fs::path base = fs::temp_directory_path() / "sparxie-steam-empty";
   fs::remove_all(base);
   const fs::path root = base / "steam";
   fs::create_directories(root / "steamapps");
@@ -102,7 +101,7 @@ TEST(Steam, MissingManifestFindsNothing) {
 }
 
 TEST(Epic, ManifestsFindGenshinAndStarRail) {
-  const fs::path base = fs::path(sparxie_test_root()) / "sparxie-epic";
+  const fs::path base = fs::path(fs::temp_directory_path()) / "sparxie-epic";
   fs::remove_all(base);
   const fs::path manifests = base / "Manifests";
   const fs::path genshin = base / "epic-genshin";
@@ -138,7 +137,7 @@ TEST(Epic, ManifestsFindGenshinAndStarRail) {
 }
 
 TEST(Detection, ListGamesMarksTheStoreAndDeduplicates) {
-  const fs::path base = fs::path(sparxie_test_root()) / "sparxie-list-games";
+  const fs::path base = fs::path(fs::temp_directory_path()) / "sparxie-list-games";
   fs::remove_all(base);
   const SteamTree tree(base);
   sparxie::HostEnv env;

@@ -5,7 +5,6 @@
 #include <filesystem>
 #include <fstream>
 #include <gtest/gtest.h>
-#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   void
@@ -16,7 +15,7 @@ namespace {
   }
   fs::path
   fresh(const char *name) {
-    const fs::path root = sparxie_test_root() / name;
+    const fs::path root = fs::temp_directory_path() / name;
     fs::remove_all(root);
     fs::create_directories(root);
     return root;

@@ -45,6 +45,7 @@ set(SUNSHINE_HOST_SOURCES
     src/cbs.cpp
     src/client_family.cpp src/client_family.h
     src/client_fingerprint.cpp src/client_fingerprint.h
+    src/vdd_client_identity.cpp src/vdd_client_identity.h
     src/config.cpp src/config.h
     src/entry_handler.cpp src/entry_handler.h
     src/endpoint_refresh.h
@@ -213,6 +214,9 @@ set(SUNSHINE_HOST_SOURCES
     src/nvhttp/preset_pin.cpp
     src/nvhttp/sessions.cpp src/nvhttp/sessions.h
 
+    # src/dsu_server: cemuhook DSU motion broadcaster, fed by client motion
+    src/dsu_server.cpp src/dsu_server.h
+
     # src/streaming
     src/streaming/abr.cpp src/streaming/abr.h
     src/streaming/bitrate.cpp src/streaming/bitrate.h
@@ -229,7 +233,6 @@ set(SUNSHINE_HOST_SOURCES
     src/remote_connect/host_key.cpp src/remote_connect/host_key.h
     src/remote_connect/lan_access.cpp src/remote_connect/lan_access.h
     src/remote_connect/lan_enrollment.cpp src/remote_connect/lan_enrollment.h
-    src/remote_connect/settings.cpp src/remote_connect/settings.h
     src/remote_connect/protected_file.cpp src/remote_connect/protected_file.h
     src/remote_connect/service.cpp src/remote_connect/service.h
     src/remote_connect/types.h

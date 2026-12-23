@@ -8,9 +8,7 @@
 #include <string>
 #include <unordered_set>
 
-#include "src/config.h"
 #include "src/remote_connect/lan_access.h"
-#include "src/tray/tray_state.h"
 #include "src/remote_connect/service.h"
 
 namespace nvhttp::easytier_enrollment {
@@ -77,9 +75,6 @@ namespace nvhttp::easytier_enrollment {
 
   void
   challenge(resp_https_t response, req_https_t request) {
-    if (!remote_connect::enabled()) {
-      return write_json(response, StatusCode::not_found, { { "error", "not_found" } });
-    }
     const auto identity = lan_identity(request);
     if (!identity) {
       write_json(response, StatusCode::forbidden, { { "error", "paired_lan_required" } });
@@ -98,21 +93,15 @@ namespace nvhttp::easytier_enrollment {
       return;
     }
 
-    auto headers = response_headers;
-    headers.emplace("X-EasyTier-Enrollment-Approval", "1");
     write_json(response, StatusCode::ok, {
-                                           { "version", 1 },
-                                           { "challenge", remote_connect::format_lan_hex(issued->challenge) },
-                                           { "host_ephemeral_public_key", remote_connect::format_lan_hex(issued->host_ephemeral_public_key) },
-                                         },
-      headers);
+      { "version", 1 },
+      { "challenge", remote_connect::format_lan_hex(issued->challenge) },
+      { "host_ephemeral_public_key", remote_connect::format_lan_hex(issued->host_ephemeral_public_key) },
+    });
   }
 
   void
   complete(resp_https_t response, req_https_t request) {
-    if (!remote_connect::enabled()) {
-      return write_json(response, StatusCode::not_found, { { "error", "not_found" } });
-    }
     const auto identity = lan_identity(request);
     if (!identity) {
       write_json(response, StatusCode::forbidden, { { "error", "paired_lan_required" } });
@@ -134,31 +123,7 @@ namespace nvhttp::easytier_enrollment {
       return;
     }
 
-    std::string approval_code;
-    std::string new_approval_id;
-    const auto result = remote_connect::complete_lan_enrollment(
-      *identity, *challenge_bytes, *device_key, *proof, approval_code, &new_approval_id);
-    if (!new_approval_id.empty()) {
-      const auto clients = nvhttp::get_all_clients();
-      std::string name;
-      for (const auto &client : clients) {
-        if (client.value("uuid", std::string {}) == identity->uuid) {
-          name = client.value("name", std::string {});
-          break;
-        }
-      }
-      const auto &locale = config::sunshine.locale;
-      const std::string title = locale == "zh" ? "允许此设备异地直连" : locale == "zh_TW" ? "允許此裝置遠端直連" : "Allow remote direct connections";
-      const std::string message = locale == "zh" ? "点击核对设备并完成一次性确认。" : locale == "zh_TW" ? "點擊核對裝置並完成一次性確認。" : "Click to verify the device and approve it once.";
-      const auto heading = name.empty() ? title : title + " · " + name;
-      tray_state::set_notification(heading, message, "locked", "open_remote-approval/" + new_approval_id);
-    }
-    if (!approval_code.empty()) {
-      auto headers = response_headers;
-      headers.emplace("X-EasyTier-Approval-Code", approval_code);
-      write_json(response, StatusCode::conflict, { { "error", "approval_required" } }, headers);
-      return;
-    }
+    const auto result = remote_connect::complete_lan_enrollment(*identity, *challenge_bytes, *device_key, *proof);
     if (!result) {
       write_json(response, StatusCode::forbidden, { { "error", "enrollment_rejected" } });
       return;

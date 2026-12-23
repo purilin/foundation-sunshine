@@ -6,7 +6,6 @@
 #include <thread>
 #include <tuple>
 #include <gtest/gtest.h>
-#include "test_paths.h"
 namespace fs = std::filesystem;
 namespace {
   sparxie::HostEnv
@@ -211,7 +210,7 @@ TEST(Badge, TheDecoderReadsWhatTheHostWritesAndNothingElse) {
 }
 
 TEST(BadgePosters, ATouchAppWithAnOfficialCoverGetsTheBadgedPostersByDefault) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-default";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-default";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   put_apps(env, { app_of("touch", "official"), app_of("pc", "official"), app_of("touch", "official", { { "badge", false } }) });
@@ -238,7 +237,7 @@ TEST(BadgePosters, ATouchAppWithAnOfficialCoverGetsTheBadgedPostersByDefault) {
 }
 
 TEST(BadgePosters, NothingIsRewrittenWhenNothingChanged) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-stable";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-stable";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   put_apps(env, { app_of("touch", "official") });
@@ -254,7 +253,7 @@ TEST(BadgePosters, NothingIsRewrittenWhenNothingChanged) {
 }
 
 TEST(BadgePosters, TheSwitchPointsTheAppAtAnotherFileEachWay) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-toggle";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-toggle";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   put_apps(env, { app_of("touch", "official") });
@@ -280,7 +279,7 @@ TEST(BadgePosters, TheSwitchPointsTheAppAtAnotherFileEachWay) {
 }
 
 TEST(BadgePosters, AnAppOfTheEarlierBuildsGetsTheBadgeAtHostStartAndAMissingBadgedCoverIsMadeFromThePlainOne) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-migrate";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-migrate";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   // posters made before the badge: only the plain cover and hero exist
@@ -308,7 +307,7 @@ TEST(BadgePosters, AnAppOfTheEarlierBuildsGetsTheBadgeAtHostStartAndAMissingBadg
 }
 
 TEST(BadgePosters, ACustomCoverIsUntouchedUntilThePersonTurnsTheBadgeOn) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-custom";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-custom";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   const fs::path own = root / "mine" / "poster.png";
@@ -361,7 +360,7 @@ TEST(BadgePosters, ACustomCoverIsUntouchedUntilThePersonTurnsTheBadgeOn) {
 }
 
 TEST(BadgePosters, ACustomAddressOrAnUnreadableFileKeepsItsPicture) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-custom-url";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-custom-url";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   auto custom = app_of("touch", "custom", { { "badge", true } });
@@ -375,7 +374,7 @@ TEST(BadgePosters, ACustomAddressOrAnUnreadableFileKeepsItsPicture) {
 }
 
 TEST(BadgePosters, ACoverChangedBehindTheBadgeIsBadgedAgainAndTheOldCopyGoes) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-custom-changed";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-custom-changed";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   const fs::path own = root / "mine" / "poster.png";
@@ -396,7 +395,7 @@ TEST(BadgePosters, ACoverChangedBehindTheBadgeIsBadgedAgainAndTheOldCopyGoes) {
 }
 
 TEST(BadgePosters, TheHostsDefaultForANewAppIsOnForTheOfficialCoverAndOffForACustomOne) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-create";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-create";
   fs::remove_all(root);
   fs::create_directories(root / "game" / "YuanShen_Data" / "Plugins");
   std::ofstream(root / "game" / "YuanShen.exe") << "x";
@@ -433,7 +432,7 @@ TEST(BadgePosters, TheHostsDefaultForANewAppIsOnForTheOfficialCoverAndOffForACus
 }
 
 TEST(BadgeBlank, ABlankBackgroundPublishesNoBadgedVariantEither) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-blank";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-blank";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   put_apps(env, { app_of("touch", "official") });
@@ -450,7 +449,7 @@ TEST(BadgeBlank, ABlankBackgroundPublishesNoBadgedVariantEither) {
 }
 
 TEST(BadgeBlank, TheSelfHealRemovesABlankBadgedHeroAndABlankBadgedCoverAndTheOtherWayRound) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-heal";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-heal";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   put_apps(env, { app_of("touch", "official") });
@@ -495,7 +494,7 @@ namespace {
 }  // namespace
 
 TEST(BadgeInput, OnlyAnApplicationWithTheTouchInputCarriesTheBadge) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-input";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-input";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   put_apps(env, {
@@ -516,7 +515,7 @@ TEST(BadgeInput, OnlyAnApplicationWithTheTouchInputCarriesTheBadge) {
 }
 
 TEST(BadgeInput, ThePersonsOwnSwitchWinsAndAnInputChangeMovesThePoster) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-input-edit";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-input-edit";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   put_apps(env, { app_of("touch", "official", { { "options", options_of("touch") }, { "profile", "" } }) });
@@ -534,7 +533,7 @@ TEST(BadgeInput, ThePersonsOwnSwitchWinsAndAnInputChangeMovesThePoster) {
 }
 
 TEST(BadgeInput, AnApplicationThatWasBadgedByDefaultLosesItAtHostStartWhenItsInputIsKeyboardAndMouse) {
-  const fs::path root = sparxie_test_root() / "sparxie-badge-input-start";
+  const fs::path root = fs::temp_directory_path() / "sparxie-badge-input-start";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   // a captured 星穹铁道: stored as a touch application with the input converted to kbm by an earlier save, and badged
@@ -554,7 +553,7 @@ TEST(BadgeInput, AnApplicationThatWasBadgedByDefaultLosesItAtHostStartWhenItsInp
 }
 
 TEST(MigratedCovers, ACopyOfAnOfficialCoverIsOfficialAgainAndARealCustomImageStaysCustom) {
-  const fs::path root = sparxie_test_root() / "sparxie-migrated-cover";
+  const fs::path root = fs::temp_directory_path() / "sparxie-migrated-cover";
   fs::remove_all(root);
   sparxie::HostEnv env = env_at(root);
   put_apps(env, {});

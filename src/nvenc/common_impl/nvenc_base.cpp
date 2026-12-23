@@ -110,11 +110,7 @@ namespace nvenc {
     if (encoder) destroy_encoder();
     auto fail_guard = util::fail_guard([this] { destroy_encoder(); });
     dynamic_metadata.configure(
-      video::hdr_metadata::negotiated_formats_for(
-        sunshine_colorspace,
-        client_config.videoFormat,
-        client_config.dynamic_hdr_format,
-        client_config.dynamic_hdr_additional_payloads));
+      video::hdr_metadata::formats_for(sunshine_colorspace, client_config.videoFormat));
 
     auto colorspace = nvenc_colorspace_from_sunshine_colorspace(sunshine_colorspace);
     auto buffer_format = nvenc_format_from_sunshine_format(sunshine_buffer_format);
@@ -232,7 +228,10 @@ namespace nvenc {
     if (buffer_is_yuv444() && !get_encoder_cap(NV_ENC_CAPS_SUPPORT_YUV444_ENCODE)) {
       BOOST_LOG(warning) << "NvEnc: gpu doesn't support YUV444 encode, format: " << buffer_format << ", encode_guid_support: " << encode_guid_support << ", NVENCAPI_VERSION: " << NVENCAPI_VERSION;
       if (async_event_handle) {
+#ifdef _WIN32
         CloseHandle(async_event_handle);
+#endif
+        // No async event is created off Windows yet, so there is nothing to release there.
         async_event_handle = nullptr;
       }
       return false;
@@ -249,17 +248,16 @@ namespace nvenc {
     // efficiency. When the configured preset cannot fit within a fixed fraction
     // of the frame interval, lower it so encoding keeps up with the stream
     // (e.g. 4K120 clamps P4 down to P2/P1 on a single-NVENC GPU).
-    init_params.enableWeightedPrediction = config.weighted_prediction && get_encoder_cap(NV_ENC_CAPS_SUPPORT_WEIGHTED_PREDICTION);
+    // Multi-engine throughput only counts when split-frame encoding may engage;
+    // an explicit disable pins every frame to a single engine.
     const int num_nvenc_engines = std::max(1, get_encoder_cap(NV_ENC_CAPS_NUM_ENCODER_ENGINES));
-    // Older headers cannot override the driver's implicit split policy.
-    const auto split_mode = NVENC_INT_VERSION >= 1202 ? config.split_frame_encoding : nvenc_split_frame_encoding::driver_decides;
+    const int budget_engines = config.split_frame_encoding != nvenc_split_frame_encoding::disabled ? num_nvenc_engines : 1;
     const auto budget_verdict = nvenc::evaluate_frame_budget(config.quality_preset,
       encoder_params.width,
       encoder_params.height,
       client_config.get_effective_framerate(),
-      num_nvenc_engines,
-      config.frame_budget_guard,
-      { video_format, split_mode, init_params.enableWeightedPrediction != 0 });
+      budget_engines,
+      config.frame_budget_guard);
     if (budget_verdict.clamped) {
       auto f = stat_trackers::two_digits_after_decimal();
       BOOST_LOG(warning) << "NvEnc: frame budget guard clamped preset P" << budget_verdict.configured_preset
@@ -277,6 +275,7 @@ namespace nvenc {
     init_params.tuningInfo = NV_ENC_TUNING_INFO_ULTRA_LOW_LATENCY;
     init_params.enablePTD = 1;
     init_params.enableEncodeAsync = async_event_handle ? 1 : 0;
+    init_params.enableWeightedPrediction = config.weighted_prediction && get_encoder_cap(NV_ENC_CAPS_SUPPORT_WEIGHTED_PREDICTION);
 
     init_params.encodeWidth = encoder_params.width;
     init_params.darWidth = encoder_params.width;
@@ -375,10 +374,9 @@ namespace nvenc {
     
     enc_config.rcParams.zeroReorderDelay = 1;
     enc_config.rcParams.lowDelayKeyFrameScale = 1;
-    const auto pass_mode = nvenc::resolve_two_pass(config.two_pass, video_format, budget_verdict.fps);
-    enc_config.rcParams.multiPass = pass_mode == nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
-                                    pass_mode == nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
-                                                                                      NV_ENC_MULTI_PASS_DISABLED;
+    enc_config.rcParams.multiPass = config.two_pass == nvenc_two_pass::quarter_resolution ? NV_ENC_TWO_PASS_QUARTER_RESOLUTION :
+                                    config.two_pass == nvenc_two_pass::full_resolution    ? NV_ENC_TWO_PASS_FULL_RESOLUTION :
+                                                                                            NV_ENC_MULTI_PASS_DISABLED;
 
     // Configure lookahead
     bool lookahead_supported = get_encoder_cap(NV_ENC_CAPS_SUPPORT_LOOKAHEAD) != 0;
@@ -743,7 +741,6 @@ namespace nvenc {
         extra += " cbr";
       }
       if (enc_config.rcParams.multiPass != NV_ENC_MULTI_PASS_DISABLED) extra += " two-pass";
-      else if (config.two_pass == nvenc_two_pass::automatic) extra += " single-pass (auto)";
       if (config.vbv_percentage_increase > 0 && get_encoder_cap(NV_ENC_CAPS_SUPPORT_CUSTOM_VBV_BUF_SIZE)) {
         extra += " vbv+" + std::to_string(config.vbv_percentage_increase);
       }
@@ -1035,10 +1032,10 @@ namespace nvenc {
       return false;
     }
 
-    bool is_hevc = (saved_init_params.encodeGUID == NV_ENC_CODEC_HEVC_GUID);
+    bool is_hevc = equal_guids(saved_init_params.encodeGUID, NV_ENC_CODEC_HEVC_GUID);
     bool is_av1 = false;
 #if NVENC_INT_VERSION >= 1200
-    is_av1 = (saved_init_params.encodeGUID == NV_ENC_CODEC_AV1_GUID);
+    is_av1 = equal_guids(saved_init_params.encodeGUID, NV_ENC_CODEC_AV1_GUID);
 #endif
 
     // 复制当前配置，准备修改

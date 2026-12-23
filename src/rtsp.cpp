@@ -37,6 +37,9 @@ extern "C" {
 
 // local includes
 #include "clipboard_bridge.h"
+#if !defined(_WIN32)
+  #include "clipboard_host.h"
+#endif
 #include "config.h"
 #include "cursor_channel.h"
 #include "ds5/control_extension.h"
@@ -48,7 +51,6 @@ extern "C" {
 #include "nvhttp.h"
 #include "pyrowave/packet.h"
 #include "pyrowave/runtime.h"
-#include "display_device/session.h"
 #include "rtsp.h"
 #include "spatial_transport/mat_live_session.h"
 #include "src/log_text.h"
@@ -73,63 +75,14 @@ using namespace std::literals;
 namespace rtsp_stream {
   namespace {
     boost::atomic_uint32_t launch_preparations { 0 };
-    boost::atomic_uint32_t joining_sessions { 0 };
-
-    // clear() removes the sessions from the table before it joins them, so the table can be empty
-    // while the display decision of their join is still pending. A deferred restore waits for this
-    // count instead of mistaking that window for an idle host.
-    struct joining_sessions_guard_t {
-      joining_sessions_guard_t() {
-        ++joining_sessions;
-      }
-
-      ~joining_sessions_guard_t() {
-        --joining_sessions;
-      }
-
-      joining_sessions_guard_t(const joining_sessions_guard_t &) = delete;
-      joining_sessions_guard_t &
-      operator=(const joining_sessions_guard_t &) = delete;
-    };
-
-    // restore_state_impl() holds the session mutex while it waits on the display driver, so the
-    // RTSP loop must not run it. The task pool is joined before exit, so the restore cannot outlive
-    // the display session. The deferred check and the restore stay under the session mutex.
-    void
-    restore_deferred_display_state_async() {
-      task_pool.push([]() {
-        try {
-          display_device::session_t::get().restore_state_if_deferred();
-        }
-        catch (const std::exception &e) {
-          BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
-        }
-        catch (...) {
-          BOOST_LOG(error) << "Failed to restore deferred display state"sv;
-        }
-      });
-    }
-  }  // namespace
+  }
 
   launch_preparation_guard_t::launch_preparation_guard_t() noexcept {
     ++launch_preparations;
   }
 
   launch_preparation_guard_t::~launch_preparation_guard_t() noexcept {
-    const std::uint32_t remaining = --launch_preparations;
-    if (remaining == 0) {
-      // This destructor runs on the NVHTTP handler thread, not on the RTSP loop, so the restore can
-      // stay here. The destructor is noexcept, and the restore can throw.
-      try {
-        display_device::session_t::get().restore_state_if_deferred();
-      }
-      catch (const std::exception &e) {
-        BOOST_LOG(error) << "Failed to restore deferred display state: "sv << e.what();
-      }
-      catch (...) {
-        BOOST_LOG(error) << "Failed to restore deferred display state"sv;
-      }
-    }
+    --launch_preparations;
   }
 
   void
@@ -932,7 +885,6 @@ namespace rtsp_stream {
             if (pruned != 0) {
               BOOST_LOG(debug) << "Expired "sv << pruned << " pending RTSP launch ticket(s)"sv;
             }
-            restore_deferred_display_state_async();
           }
           else if (ec != boost::asio::error::operation_aborted) {
             BOOST_LOG(debug) << "Timer error: "sv << ec.message();
@@ -960,7 +912,6 @@ namespace rtsp_stream {
       }
 
       std::vector<std::shared_ptr<stream::session_t>> sessions_to_join;
-      std::optional<joining_sessions_guard_t> joining_guard;
       {
         auto lg = _session_slots.lock();
 
@@ -975,23 +926,12 @@ namespace rtsp_stream {
             i++;
           }
         }
-
-        // Created under the table lock, so nobody can see the sessions gone before the count is up.
-        if (!sessions_to_join.empty()) {
-          joining_guard.emplace();
-        }
       }
 
       // join 可能等待编码和网络线程，等待期间不能持有会话表锁，
       // 否则其他 RTSP/NVHTTP 请求也会被一起堵住。
       for (const auto &session : sessions_to_join) {
         stream::session::join(*session);
-      }
-
-      if (joining_guard) {
-        // Release the count first, so that the re-check sees the joins as finished.
-        joining_guard.reset();
-        restore_deferred_display_state_async();
       }
     }
 
@@ -1157,17 +1097,9 @@ namespace rtsp_stream {
 
   bool
   session_starting_or_active() {
-    return session_starting() || server.session_count() != 0;
-  }
-
-  bool
-  session_starting() {
-    return launch_preparations.load() != 0 || server.pending_session_count() != 0;
-  }
-
-  bool
-  sessions_being_joined() {
-    return joining_sessions.load() != 0;
+    return launch_preparations.load() != 0 ||
+           server.pending_session_count() != 0 ||
+           server.session_count() != 0;
   }
 
   void
@@ -1334,7 +1266,20 @@ namespace rtsp_stream {
         const auto offer = config::input.clipboard_sync ? clipboard.agent_state(&agent_age_ms) : clipboard_bridge::offer_e::off_config;
         clipboard.note_offer(session.id, offer);
         if (offer == clipboard_bridge::offer_e::offered) {
-          caps |= platf::platform_caps::clipboard_text | platf::platform_caps::clipboard_image;
+          caps |= platf::platform_caps::clipboard_text;
+#if defined(_WIN32)
+          // The Windows GUI agent implements image capture/apply in-process.
+          constexpr bool images = true;
+#else
+          // On Linux the host provider only reaches images through the
+          // compositor's data-control protocol (platform/linux/clipboard_image):
+          // klipper carries strings, so without that protocol image frames would
+          // have nowhere to land.
+          const bool images = clipboard_host::image_available();
+#endif
+          if (images) {
+            caps |= platf::platform_caps::clipboard_image;
+          }
         }
         else {
           BOOST_LOG(info) << "Clipboard sync is not offered to this client: "sv << clipboard_bridge::offer_name(offer)
@@ -1823,8 +1768,10 @@ namespace rtsp_stream {
 
     // Dynamic HDR negotiation (Sunshine extension, opt-in by client).
     // Deliberately NO try_emplace defaults here: an absent attribute must
-    // reach the parser as absent. An explicit "0" opts out of all dynamic
-    // formats; only a missing attribute can use legacy compatibility.
+    // reach the parser as absent, not as "0" — a defaulted "0" would look
+    // like a client that reported "no capabilities" and get it downgraded
+    // from the unconditional HDR10+ of previous versions (see
+    // parse_dynamic_hdr_request()'s caps_reported contract).
 
     // Audio codec selection (Sunshine extension, opt-in by client).
     // 0 = Opus (default, backward compatible)
@@ -2315,15 +2262,12 @@ namespace rtsp_stream {
     const hdr::dynamic_hdr_selection_t dynamic_hdr_selection = hdr::select_dynamic_hdr(
       dynamic_hdr_request,
       {
-        .luminance_analysis_enabled = config::video.hdr_luminance_analysis != "off",
-        .encoder_caps = video::dynamic_hdr_encoder_caps(config.monitor),
         .video_format = config.monitor.videoFormat,
         .dynamic_range_mode = config.monitor.dynamicRange,
         .synthetic_hdr_enabled = session.synthetic_hdr.enabled,
         .pyrowave_dynamic_hdr_mapping = config.monitor.pyrowave_dynamic_hdr_mapping,
       });
     config.monitor.dynamic_hdr_format = hdr::to_wire(dynamic_hdr_selection.format);
-    config.monitor.dynamic_hdr_additional_payloads = dynamic_hdr_selection.additional_payloads;
     session.negotiated_dynamic_hdr_format = config.monitor.dynamic_hdr_format;
     session.negotiated_dynamic_hdr_fallback =
       dynamic_hdr_selection.fallback_reason != hdr::dynamic_hdr_fallback_e::none ? std::string(hdr::to_string(dynamic_hdr_selection.fallback_reason)) : std::string {};
@@ -2331,10 +2275,13 @@ namespace rtsp_stream {
         dynamic_hdr_request.caps_mask != 0 &&
         dynamic_hdr_request.preference != hdr::dynamic_hdr_preference_e::hdr10_only &&
         dynamic_hdr_selection.format == hdr::dynamic_hdr_format_e::none) {
-      BOOST_LOG(warning) << "Rejecting PyroWave dynamic HDR request: "sv
-                         << (config::video.hdr_luminance_analysis == "off" ?
-                              "HDR luminance analysis is disabled"sv :
-                              "frame metadata mapping contract is unavailable"sv);
+      BOOST_LOG(warning) << "Rejecting PyroWave dynamic HDR request: frame metadata mapping contract is unavailable"sv;
+      respond(sock, session, &option, 415, "UNSUPPORTED MEDIA TYPE", req->sequenceNumber, {});
+      return;
+    }
+    if (pyrowave::is_experimental_video_format(static_cast<std::uint32_t>(config.monitor.videoFormat)) &&
+        config.monitor.dynamic_hdr_format != 0 && config::video.hdr_luminance_analysis == "off") {
+      BOOST_LOG(warning) << "Rejecting PyroWave dynamic HDR request: HDR luminance analysis is disabled"sv;
       respond(sock, session, &option, 415, "UNSUPPORTED MEDIA TYPE", req->sequenceNumber, {});
       return;
     }

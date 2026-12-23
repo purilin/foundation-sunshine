@@ -16,7 +16,6 @@
 #include <memory>
 #include <optional>
 #include <queue>
-#include <stop_token>
 #include <string>
 #include <unordered_map>
 #include <unordered_set>
@@ -746,12 +745,10 @@ namespace stream {
       std::uint64_t cursor_revision = 0;
       bool cursor_shape_sent = false;
       std::uint32_t cursor_shape_id = 0;
-      std::uint64_t cursor_shape_revision = 0;
       bool cursor_visibility_sent = false;
       bool cursor_visible = false;
       std::uint64_t cursor_failed_revision = 0;
       std::uint32_t cursor_send_failures = 0;
-      std::chrono::steady_clock::time_point cursor_retry_after {};
 
       // Last lock state delivered to a client that negotiated ML_FF_HOST_SESSION_STATE.
       std::optional<bool> host_session_locked_sent;
@@ -776,7 +773,6 @@ namespace stream {
     std::shared_ptr<void> nvidia_vsync_lease;
     std::shared_ptr<void> touch_keyboard_lease;
     std::shared_ptr<std::atomic_bool> privacy_lease;
-    std::shared_ptr<std::atomic_bool> display_request_alive;
 
     // 保存 launch_session 的关键字段，用于动态参数更新
     bool enable_sops { false };
@@ -789,14 +785,7 @@ namespace stream {
     hdr::target_source_e hdr_target_source { hdr::target_source_e::safe_defaults };
 
     safe::mail_raw_t::event_t<bool> shutdown_event;
-    std::stop_source video_stop;
     safe::signal_t controlEnd;
-
-    void
-    signal_shutdown() {
-      shutdown_event->raise(true);
-      video_stop.request_stop();
-    }
 
     // 标识这是仅控制流会话（只作为输入设备，不传输视频/音频）
     bool control_only { false };
@@ -2194,7 +2183,6 @@ namespace stream {
 
       rtsp_stream::launch_session_t temp_launch_session {};
       temp_launch_session.id = session->launch_session_id;
-      temp_launch_session.display_request_alive = session->display_request_alive;
       temp_launch_session.client_cert_uuid = session->client_cert_uuid;
       temp_launch_session.client_name = session->client_name;
       temp_launch_session.width = new_width;
@@ -2290,51 +2278,19 @@ namespace stream {
 
     server->map(SS_VIDEO_CCFB_PTYPE, [](session_t *session, const std::string_view &payload) {
       if (!session->video.ccfb) return;
-      const auto now = std::chrono::steady_clock::now();
-      const bool verbose_enabled = config::sunshine.min_log_level <= verbose.default_severity();
-      // Keep routine debug summaries sparse; verbose restores the detailed cadence.
-      const auto stats_interval = verbose_enabled ? streaming::video_ccfb_t::observation_interval : 5s;
-      bool matched_feedback = false;
-      const auto stats = session->video.ccfb->feedback(payload, now, stats_interval, &matched_feedback);
-      if (stats) {
-        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
-                         << " covered=" << stats->covered << " received=" << stats->received
-                         << " parity_received=" << stats->parity_received << " CE=" << stats->ce
-                         << " all_shards_timed_frames=" << stats->all_shards_timed_frames;
-        const auto log_span = [&](const char *kind, const auto &span) {
-          if (span) {
-            BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " " << kind << "=" << span->frame
-                             << " tx_ms=" << span->tx_ms << " rx_ms=" << span->rx_ms
-                             << " spread_ms=" << span->rx_ms - span->tx_ms;
-          }
-        };
-        log_span("peak_regular_frame", stats->peak_regular);
-        log_span("peak_IDR", stats->peak_idr);
-      }
-      if (!verbose_enabled || !matched_feedback) {
-        return;
-      }
-      const auto observation = session->video.ccfb->observe_if_due(now);
-      if (!observation) {
-        return;
-      }
-      const auto sample_ms = std::chrono::duration_cast<std::chrono::milliseconds>(now.time_since_epoch()).count();
-      const auto log_cohort = [&](const char *kind, const auto &cohort) {
-        const auto interval_ms = streaming::video_ccfb_t::observation_interval.count();
-        BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sample_ms=" << sample_ms << " cohort=" << kind
-                         << " retained=" << cohort.retained << " sent=" << cohort.sent
-                         << " covered=" << cohort.covered << " received=" << cohort.received
-                         << " CE=" << cohort.ce << " timed=" << cohort.timed
-                         << " submitted_kbps=" << (cohort.retained ? cohort.submitted_bytes * 8.0 / interval_ms : -1.0)
-                         << " confirmed_kbps=" << (cohort.retained ? cohort.confirmed_bytes * 8.0 / interval_ms : -1.0);
+      const auto stats = session->video.ccfb->feedback(payload, std::chrono::steady_clock::now());
+      if (!stats) return;
+      BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " sent=" << stats->sent
+                       << " covered=" << stats->covered << " received=" << stats->received
+                       << " parity_received=" << stats->parity_received << " CE=" << stats->ce
+                       << " all_shards_timed_frames=" << stats->all_shards_timed_frames;
+      const auto log_span = [&](const char *kind, const auto &span) {
+        if (span) BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id << " " << kind << "=" << span->frame
+                                   << " tx_ms=" << span->tx_ms << " rx_ms=" << span->rx_ms
+                                   << " spread_ms=" << span->rx_ms - span->tx_ms;
       };
-      log_cohort("earlier", observation->earlier);
-      log_cohort("recent", observation->recent);
-      BOOST_LOG(debug) << "RFC 8888 session=" << session->launch_session_id
-                       << " sample_ms=" << sample_ms
-                       << " newest_covered_submit_age_ms=" << observation->newest_covered_submit_age_ms.value_or(-1.0)
-                       << " relative_delay_change_available=" << observation->relative_delay_change_ms.has_value()
-                       << " relative_delay_change_ms=" << observation->relative_delay_change_ms.value_or(0.0);
+      log_span("peak_regular_frame", stats->peak_regular);
+      log_span("peak_IDR", stats->peak_idr);
     });
 
     server->map(0x5510, [](session_t *session, const std::string_view &payload) {
@@ -2557,11 +2513,9 @@ namespace stream {
       session->control.local_cursor_mode = enable;
       session->control.cursor_revision = 0;
       session->control.cursor_shape_sent = false;
-      session->control.cursor_shape_revision = 0;
       session->control.cursor_visibility_sent = false;
       session->control.cursor_failed_revision = 0;
       session->control.cursor_send_failures = 0;
-      session->control.cursor_retry_after = {};
       cursor_channel::set_session_enabled(session->launch_session_id, enable);
       BOOST_LOG(info) << "Local cursor mode "sv << (enable ? "enabled"sv : "disabled"sv)
                       << " for session "sv << session->launch_session_id;
@@ -2791,8 +2745,7 @@ namespace stream {
                 const bool include_shape =
                   cursor.has_shape &&
                   (!session->control.cursor_shape_sent ||
-                    session->control.cursor_shape_id != cursor.shape_id ||
-                    session->control.cursor_shape_revision != cursor.shape_revision);
+                    session->control.cursor_shape_id != cursor.shape_id);
                 const bool visibility_changed =
                   !session->control.cursor_visibility_sent ||
                   session->control.cursor_visible != cursor.visible;
@@ -2800,25 +2753,17 @@ namespace stream {
                   !cursor.has_shape &&
                   session->control.cursor_shape_sent &&
                   session->control.cursor_shape_id != cursor.shape_id;
-                const bool update_required = include_shape || visibility_changed;
-                if (update_required && session->control.cursor_failed_revision != cursor.revision) {
-                  session->control.cursor_failed_revision = cursor.revision;
-                  session->control.cursor_send_failures = 0;
-                  session->control.cursor_retry_after = {};
-                }
 
-                if (update_required && now >= session->control.cursor_retry_after &&
+                if ((include_shape || visibility_changed) &&
                     send_cursor_update(session, cursor, include_shape) == 0) {
                   session->control.cursor_revision = cursor.revision;
                   session->control.cursor_failed_revision = 0;
                   session->control.cursor_send_failures = 0;
-                  session->control.cursor_retry_after = {};
                   session->control.cursor_visibility_sent = true;
                   session->control.cursor_visible = cursor.visible;
                   if (include_shape) {
                     session->control.cursor_shape_sent = true;
                     session->control.cursor_shape_id = cursor.shape_id;
-                    session->control.cursor_shape_revision = cursor.shape_revision;
                   }
                 }
                 else if (!include_shape && !visibility_changed) {
@@ -2826,19 +2771,22 @@ namespace stream {
                     session->control.cursor_revision = cursor.revision;
                     session->control.cursor_failed_revision = 0;
                     session->control.cursor_send_failures = 0;
-                    session->control.cursor_retry_after = {};
                   }
                 }
-                else if (now >= session->control.cursor_retry_after) {
-                  if (session->control.cursor_send_failures == 2) {
-                    BOOST_LOG(warning) << "Local cursor revision "sv << cursor.revision
-                                       << " is still pending after repeated send failures"sv;
+                else {
+                  if (session->control.cursor_failed_revision != cursor.revision) {
+                    session->control.cursor_failed_revision = cursor.revision;
+                    session->control.cursor_send_failures = 0;
                   }
-                  const auto retry_exponent = std::min(session->control.cursor_send_failures, 4u);
-                  session->control.cursor_retry_after =
-                    now + std::chrono::milliseconds { 25u << retry_exponent };
-                  session->control.cursor_send_failures =
-                    std::min(session->control.cursor_send_failures + 1u, 4u);
+
+                  if (++session->control.cursor_send_failures >= 3) {
+                    BOOST_LOG(warning) << "Dropping local cursor revision "sv
+                                       << cursor.revision
+                                       << " after repeated send failures"sv;
+                    session->control.cursor_revision = cursor.revision;
+                    session->control.cursor_failed_revision = 0;
+                    session->control.cursor_send_failures = 0;
+                  }
                 }
               }
             }
@@ -2942,7 +2890,7 @@ namespace stream {
         }
       }
 
-      session->signal_shutdown();
+      session->shutdown_event->raise(true);
       session->controlEnd.raise(true);
     }
 
@@ -4215,7 +4163,7 @@ namespace stream {
                 auto *ccfb = session->video.ccfb.get();
                 if (ccfb) ccfb->prepare(lowseq + next_shard_to_send, current_batch_size, packet->frame_index(), packet->is_idr(), lowseq + packets);
                 const auto submitted = [&](std::size_t first, std::size_t count) {
-                  if (ccfb) ccfb->submitted(lowseq + first, count, std::chrono::steady_clock::now(), shards.prefixsize + shards.blocksize);
+                  if (ccfb) ccfb->submitted(lowseq + first, count, std::chrono::steady_clock::now());
                 };
                 const auto result = streaming::submit_video_batch(batch_info, [&] { return session->lifecycle.state() == session::state_e::RUNNING; }, platf::send_batch, platf::send, submitted);
                 sent_packets = result.sent;
@@ -4755,7 +4703,7 @@ namespace stream {
 #endif
     video_config.perf_session_id = session->launch_session_id;
     video::capture(session->mail, video_config, session->broadcast_session_id, session->video.dynamic_param_change_events,
-      session->config.packetsize, session->video_stop.get_token());
+      session->config.packetsize);
   }
 
   void
@@ -4877,10 +4825,8 @@ namespace stream {
         rtsp_stream::terminate_sessions_async_if(
           stop_reason_e::client_cancel,
           [require_no_video_session]() {
-            // A launch or resume in preparation owns the display and may still publish its ticket;
-            // it must not be terminated underneath.
             const bool cancel = !require_no_video_session ||
-                                (video_session_count() == 0 && !rtsp_stream::session_starting());
+                                (video_session_count() == 0 && rtsp_stream::pending_session_count() == 0);
 #ifdef _WIN32
             if (cancel) display_device::session_t::get().revoke_privacy_tickets();
 #endif
@@ -4898,22 +4844,8 @@ namespace stream {
               // Consume the merged intent: an explicit /cancel that arrived
               // while this cancel was pending upgrades the slot to terminate.
               if (global_cancel_state.exchange(cancel_idle, boost::memory_order_acq_rel) == cancel_stop_and_terminate) {
-                // A launch or resume that began after the cancel was decided keeps its application.
-                if (proc::proc.running() > 0 && !rtsp_stream::session_starting()) {
+                if (proc::proc.running() > 0) {
                   proc::proc.terminate();
-                }
-              }
-              else {
-                // The auto-end keeps the application running: the stream itself is over,
-                // so the status shows ended instead of the paused state the session end
-                // left behind. A client may still resume the running application.
-                // A session that started after the cancel was decided (a resume) keeps its own streaming status.
-                if (proc::proc.running() > 0 &&
-                    video_session_count() == 0 && rtsp_stream::pending_session_count() == 0) {
-                  tray_state::set_idle(proc::proc.get_last_run_app_name());
-#if defined SUNSHINE_TRAY && SUNSHINE_TRAY >= 1
-                  system_tray::update_tray_stopped(proc::proc.get_last_run_app_name());
-#endif
                 }
               }
             }
@@ -4925,7 +4857,7 @@ namespace stream {
             }
 
             try {
-              display_device::session_t::get().restore_state_if_no_session_starting();
+              display_device::session_t::get().restore_state();
             }
             catch (const std::exception &e) {
               BOOST_LOG(error) << "Failed to restore display state during app cancel: "sv << e.what();
@@ -4952,7 +4884,6 @@ namespace stream {
       if (!session.lifecycle.request_stop(reason)) {
         return;
       }
-      session.display_request_alive->store(false);
 
       BOOST_LOG(info) << "Stopping streaming session "sv << session.launch_session_id
                       << " [client_uuid="sv << session.client_cert_uuid
@@ -4961,7 +4892,7 @@ namespace stream {
 #ifdef _WIN32
       if (session.video.direct_usb) session.video.direct_usb->close();
 #endif
-      session.signal_shutdown();
+      session.shutdown_event->raise(true);
     }
 
     bool
@@ -5139,12 +5070,7 @@ namespace stream {
 
           if (restore_display_state) {
             enter(streaming::join_stage_e::display_restore);
-            display_device::session_t::get().restore_state_if_no_session_starting();
-          }
-          else {
-            // The paused application keeps the streaming layout, so a restore deferred by an earlier
-            // cancel must not undo it once another ticket expires.
-            display_device::session_t::get().cancel_deferred_restore();
+            display_device::session_t::get().restore_state();
           }
 
           enter(streaming::join_stage_e::platform_stop);
@@ -5153,10 +5079,8 @@ namespace stream {
           if (config::stream.stop_on_last_video_session &&
               stop_reason != stop_reason_e::client_cancel &&
               stop_reason != stop_reason_e::host_terminate) {
-            // An app without a process of its own, like the Desktop entry, has nothing to keep,
-            // so ending its stream ends it as well.
             request_global_cancel("Automatic cancel after the last video session ended"sv, true,
-              config::stream.stop_and_terminate_on_last_video_session || proc::proc.placebo_running());
+              config::stream.stop_and_terminate_on_last_video_session);
           }
         }
       }
@@ -5446,7 +5370,6 @@ namespace stream {
 
       session->shutdown_event = mail->event<bool>(mail::shutdown);
       session->launch_session_id = launch_session.id;
-      session->display_request_alive = launch_session.display_request_alive;
       session->nvidia_vsync_lease = launch_session.nvidia_vsync_lease;
       session->touch_keyboard_lease = launch_session.touch_keyboard_lease;
       if (!launch_session.control_only) session->privacy_lease = launch_session.privacy_lease;
@@ -5480,7 +5403,6 @@ namespace stream {
       }
       session->config.monitor.capture_target = std::make_shared<streaming::capture_target_t>();
       session->config.monitor.pin_display = static_cast<bool>(session->privacy_lease);
-      session->config.monitor.allow_vdd_autoselect = true;
 
       session->control.connect_data = launch_session.control_connect_data;
       session->control.feedback_queue = mail->queue<platf::gamepad_feedback_msg_t>(mail::gamepad_feedback);

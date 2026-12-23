@@ -19,6 +19,10 @@
 #include "src/log_text.h"
 #include "src/logging.h"
 
+#ifndef _WIN32
+  #include "src/platform/linux/foreground_app.h"
+#endif
+
 #include <algorithm>
 #include <cctype>
 #include <cmath>
@@ -130,7 +134,8 @@ namespace abr {
 
     return { window_title, exe_name, pid };
 #else
-    return {};
+    const auto fg = platf::foreground_app::detect();
+    return { fg.window_title, fg.exe_name, fg.pid };
 #endif
   }
 
@@ -732,15 +737,20 @@ namespace abr {
         BOOST_LOG(info) << "ABR: foreground changed to " << logging::quoted_name(fg.window_title)
                         << " (" << fg.exe_name << ") pid=" << fg.pid;
       }
+      else if (fg.pid == 0 && !fg.exe_name.empty() && fg.exe_name != state.foreground_exe) {
+        // Producers that cannot always supply a pid (the Linux KWin script)
+        // still signal an app switch through the exe/class name. Windows always
+        // reports a pid, so this branch is inert there.
+        state.foreground_title = fg.window_title;
+        state.foreground_exe = fg.exe_name;
+        state.last_fg_pid = fg.pid;
+        state.app_changed = true;
+        BOOST_LOG(info) << "ABR: foreground changed to '" << fg.window_title
+                        << "' (" << fg.exe_name << ") pid=unknown";
+      }
       else if (fg.pid == state.last_fg_pid && !fg.window_title.empty()) {
         state.foreground_title = fg.window_title;
       }
-    }
-
-    // A non-healthy report breaks the probe-up streak even when the next
-    // bitrate decision is rate-limited. Only consecutive healthy ticks count.
-    if (feedback.packet_loss >= 0.5) {
-      state.stable_ticks = 0;
     }
 
     // ── Phase 2: Fallback decisions (real-time, rate-limited to FALLBACK_INTERVAL_SECONDS) ──
@@ -945,45 +955,5 @@ TEST(AbrConfigTests, PreservesExplicitMaxBitrateWhenMinIsOmitted) {
 
   abr::cleanup(client_name);
 }
-
-
-TEST(AbrFallbackTests, IntermediateLossBreaksProbeUpStreak) {
-  // Exercise both an eligible decision and a report inside the rate limit.
-  for (bool rate_limited : {false, true}) {
-    const std::string client_name = rate_limited ? "abr-probe-limited-test" : "abr-probe-due-test";
-    abr::config_t cfg;
-    cfg.enabled = true;
-    cfg.min_bitrate_kbps = 2000;
-    cfg.max_bitrate_kbps = 50000;
-    abr::enable(client_name, cfg, 20000, "Test Game");
-
-    auto report = [&](double loss, bool limited) {
-      {
-        std::lock_guard lock(abr::sessions_mutex);
-        auto &state = abr::sessions.at(client_name);
-        state.last_fallback_time = limited
-          ? std::chrono::steady_clock::now()
-          : std::chrono::steady_clock::time_point {};
-      }
-      return abr::process_feedback(client_name, {
-        .packet_loss = loss,
-        .rtt_ms = 10.0,
-        .decode_fps = 60.0,
-        .dropped_frames = 0,
-        .current_bitrate_kbps = 20000,
-      });
-    };
-
-    for (int i = 0; i < 4; ++i) {
-      EXPECT_EQ(report(0.0, false).new_bitrate_kbps, 0);
-    }
-    EXPECT_EQ(report(1.0, rate_limited).new_bitrate_kbps, 0);
-    // Without resetting the streak, this first healthy report would probe up.
-    EXPECT_EQ(report(0.0, false).new_bitrate_kbps, 0);
-
-    abr::cleanup(client_name);
-  }
-}
-
 
 #endif

@@ -10,7 +10,6 @@
 namespace cursor_channel {
   struct snapshot_t {
     std::uint64_t revision = 0;
-    std::uint64_t shape_revision = 0;
     bool valid = false;
     bool visible = false;
     bool has_shape = false;

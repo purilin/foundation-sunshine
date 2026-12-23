@@ -156,14 +156,12 @@ namespace remote_connect::core_config {
     for (const auto &peer : config.discovery_peers) {
       out += "[[peer]]\nuri = " + quoted(peer) + "\n\n";
     }
-    out += "[flags]\n";
-    if (!config.device_name.empty()) out += "dev_name = " + quoted(config.device_name) + '\n';
-    out += "p2p_only = true\n"
+    out += "[flags]\n"
+           "p2p_only = true\n"
            "enable_encryption = true\n"
            "disable_relay_data = true\n"
            "latency_first = false\n"
-           // Allow IPv6 peer transports alongside IPv4. The enrolled overlay stays IPv4.
-           "enable_ipv6 = true\n"
+           "enable_ipv6 = false\n"
            "enable_exit_node = false\n"
            "proxy_forward_by_system = false\n"
            "enable_kcp_proxy = false\n"

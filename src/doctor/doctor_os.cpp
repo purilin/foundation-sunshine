@@ -20,11 +20,10 @@
   #include <propidl.h>
   #include <setupapi.h>
   #include <windows.h>
-
-  #include "src/platform/windows/service_status.h"
   #include <winsvc.h>
 #else
   #include <cerrno>
+  #include <cstdlib>
   #include <cstring>
   #include <unistd.h>
   #ifdef __linux__
@@ -114,6 +113,21 @@ namespace doctor::os {
       return RegGetValueW(root, path, name, RRF_RT_ANY, nullptr, nullptr, &size) == ERROR_SUCCESS && size > sizeof(wchar_t) * 2;
     }
 
+    /** Service state, or 0 when the service does not exist or cannot be queried. */
+    DWORD
+    service_state(const wchar_t *name) {
+      SC_HANDLE manager = OpenSCManagerW(nullptr, nullptr, SC_MANAGER_CONNECT);
+      if (!manager) return 0;
+      DWORD state = 0;
+      if (SC_HANDLE service = OpenServiceW(manager, name, SERVICE_QUERY_STATUS)) {
+        SERVICE_STATUS status {};
+        if (QueryServiceStatus(service, &status)) state = status.dwCurrentState;
+        CloseServiceHandle(service);
+      }
+      CloseServiceHandle(manager);
+      return state;
+    }
+
     // Property keys of an audio endpoint (functiondiscoverykeys_devpkey.h), spelled out so the file needs no extra header.
     constexpr PROPERTYKEY doctor_key_friendly_name { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 14 };
     constexpr PROPERTYKEY doctor_key_device_desc { { 0xa45c254e, 0xdf1c, 0x4efd, { 0x80, 0x20, 0x67, 0xd1, 0x46, 0xa8, 0x50, 0xe0 } }, 2 };
@@ -170,7 +184,7 @@ namespace doctor::os {
     result.synced = lower(mode) != "nosync";
     const auto server = registry_string(HKEY_LOCAL_MACHINE, L"SYSTEM\\CurrentControlSet\\Services\\W32Time\\Parameters", L"NtpServer");
     result.source = mode == "NT5DS" ? "Domain (NT5DS)" : mode + (server ? " " + utf8(server->c_str()) : "");
-    const auto state = platf::service_state(L"W32Time");
+    const auto state = service_state(L"W32Time");
     result.detail = state == SERVICE_RUNNING ? "W32Time running" : state == 0 ? "W32Time missing" :
                                                                                 "W32Time stopped (trigger start)";
     if (state == 0) result.synced = false;
@@ -462,16 +476,56 @@ namespace doctor::os {
 
   audio_endpoints_t
   audio_endpoints() {
-    return {};
+    // The render endpoints live in PulseAudio/PipeWire, and reading them needs a
+    // client library this file deliberately does not link. Reporting checked=false
+    // with the reason keeps the panel honest instead of showing "no device" for a
+    // platform whose audio path is the session server's default sink.
+    audio_endpoints_t result;
+    result.checked = false;
+    result.error = "audio endpoint enumeration is Windows-only; Sunshine streams through PulseAudio/PipeWire";
+    return result;
   }
 
   usbip_t
   usbip() {
-    return {};
+    usbip_t result;
+    result.supported = true;
+
+    if (const char *path = std::getenv("PATH")) {
+      std::string dirs(path);
+      std::size_t start = 0;
+      while (start <= dirs.size()) {
+        const auto end = dirs.find(':', start);
+        const auto dir = dirs.substr(start, end == std::string::npos ? std::string::npos : end - start);
+        if (!dir.empty()) {
+          std::error_code ec;
+          const auto candidate = fs::path(dir) / "usbip";
+          if (fs::is_regular_file(candidate, ec) && !ec) {
+            result.tool_found = true;
+            result.tool_path = candidate.string();
+            break;
+          }
+        }
+        if (end == std::string::npos) break;
+        start = end + 1;
+      }
+    }
+
+    // The kernel side is the vhci_hcd platform device; its absence is still a
+    // readable answer (the modules are loaded on demand by usbip/sunshine).
+    std::error_code ec;
+    result.driver_checked = true;
+    result.driver_found = fs::exists("/sys/devices/platform/vhci_hcd.0", ec) && !ec;
+    if (result.driver_found) {
+      result.driver = "vhci_hcd";
+    }
+    return result;
   }
 
   std::string
   vdd_driver_version() {
+    // No display driver backs the virtual display on Linux: it is a DRM connector
+    // created through sysfs/debugfs, so there is no version to report.
     return {};
   }
 

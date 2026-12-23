@@ -287,9 +287,6 @@ namespace nvhttp {
   bool
   client_certificate_matches(const std::string &uuid, const std::array<std::uint8_t, 32> &sha256);
 
-  bool
-  consume_recent_pairing(const std::string &uuid);
-
   /**
    * @brief Merge request evidence into the family record of one paired client.
    *
