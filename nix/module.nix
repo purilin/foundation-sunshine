@@ -107,9 +107,10 @@ in
     # Enable Avahi mDNS publishing by default for Moonlight client discovery.
     services.avahi = {
       enable = lib.mkDefault true;
-      publish = {
-        enable = lib.mkDefault true;
-        userServices = lib.mkDefault true;
+      settings.publish = {
+        disable-publishing = lib.mkDefault false;
+        disable-user-service-publishing = lib.mkDefault false;
+        publish-addresses = lib.mkDefault true;
       };
     };
 

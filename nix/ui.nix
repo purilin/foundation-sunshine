@@ -3,6 +3,7 @@
   buildNpmPackage,
   importNpmLock,
   nodejs_22,
+  writeText,
   src,
   version,
   foundation-ui,
@@ -15,28 +16,14 @@ let
     nodejs = nodejs_22;
   };
 
-  # Strip the external sibling symlink `"../ds5-ui-m3e"` from the lockfile passed to importNpmLock
-  # so pure-Nix evaluation never tries to read outside `src`; we wire ../ds5-ui-m3e in postUnpack.
+  # Strip the external sibling `"foundation-ui": "file:../ds5-ui-m3e"` from package.json
+  # and use our hydrated lockfile (all 216 packages with verified resolved + integrity URLs).
   rawPkg = builtins.fromJSON (builtins.readFile "${src}/package.json");
-  rawLock = builtins.fromJSON (builtins.readFile "${src}/package-lock.json");
-
   cleanPkg = rawPkg // {
     dependencies = builtins.removeAttrs (rawPkg.dependencies or { }) [ "foundation-ui" ];
   };
-  cleanLock = rawLock // {
-    packages =
-      (builtins.removeAttrs (rawLock.packages or { }) [
-        "../ds5-ui-m3e"
-        "node_modules/foundation-ui"
-      ])
-      // {
-        "" = (rawLock.packages."" or { }) // {
-          dependencies = builtins.removeAttrs ((rawLock.packages."" or { }).dependencies or { }) [
-            "foundation-ui"
-          ];
-        };
-      };
-  };
+  cleanPkgFile = writeText "foundation-sunshine-package.json" (builtins.toJSON cleanPkg);
+  cleanLock = builtins.fromJSON (builtins.readFile ./ui-package-lock.json);
 in
 buildNpmPackage {
   pname = "foundation-sunshine-ui";
@@ -44,7 +31,7 @@ buildNpmPackage {
 
   nodejs = nodejs_22;
 
-  # Zero-hash lockfile import (reads integrity hashes directly from package-lock.json).
+  # Zero-hash lockfile import (reads resolved + integrity directly from ./ui-package-lock.json).
   npmDeps = importNpmLock {
     package = cleanPkg;
     packageLock = cleanLock;
@@ -63,7 +50,13 @@ buildNpmPackage {
     ./patches/webui-linux-unavailable.patch
   ];
 
-  # Ensure node_modules/foundation-ui resolves to our staged sibling checkout after npmConfigHook.
+  # Keep working-tree package.json & package-lock.json in exact sync with importNpmLock for `npm ci`.
+  postPatch = ''
+    cp ${cleanPkgFile} package.json
+    cp ${./ui-package-lock.json} package-lock.json
+  '';
+
+  # Wire node_modules/foundation-ui to our staged sibling checkout after npmConfigHook.
   preBuild = ''
     rm -rf node_modules/foundation-ui
     ln -s "$NIX_BUILD_TOP/ds5-ui-m3e" node_modules/foundation-ui
