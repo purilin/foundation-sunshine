@@ -1,0 +1,59 @@
+diff --git a/src/platform/linux/compositor_output.cpp b/src/platform/linux/compositor_output.cpp
+index 6289183..01f5cf0 100644
+--- a/src/platform/linux/compositor_output.cpp
++++ b/src/platform/linux/compositor_output.cpp
+@@ -16,6 +16,25 @@ namespace platf::compositor_output {
+ 
+   bool
+   tool_available(const char *name) {
++    if (const char *path_env = ::getenv("PATH"); path_env && *path_env) {
++      std::string_view remaining { path_env };
++      while (!remaining.empty()) {
++        const auto sep = remaining.find(':');
++        const auto dir = sep == std::string_view::npos ? remaining : remaining.substr(0, sep);
++        if (!dir.empty()) {
++          std::string candidate { dir };
++          candidate += "/";
++          candidate += name;
++          if (::access(candidate.c_str(), X_OK) == 0) {
++            return true;
++          }
++        }
++        if (sep == std::string_view::npos) {
++          break;
++        }
++        remaining.remove_prefix(sep + 1);
++      }
++    }
+     for (const char *dir : { "/usr/bin", "/usr/local/bin", "/bin" }) {
+       if (::access((std::string { dir } + "/" + name).c_str(), X_OK) == 0) {
+         return true;
+diff --git a/src/platform/linux/wlr_randr.cpp b/src/platform/linux/wlr_randr.cpp
+index 1959ed2..14d64c8 100644
+--- a/src/platform/linux/wlr_randr.cpp
++++ b/src/platform/linux/wlr_randr.cpp
+@@ -188,6 +188,24 @@ namespace platf::wlr_randr {
+ 
+   bool
+   available() {
++    if (const char *path_env = ::getenv("PATH"); path_env && *path_env) {
++      std::string_view remaining { path_env };
++      while (!remaining.empty()) {
++        const auto sep = remaining.find(':');
++        const auto dir = sep == std::string_view::npos ? remaining : remaining.substr(0, sep);
++        if (!dir.empty()) {
++          std::string candidate { dir };
++          candidate += "/wlr-randr";
++          if (::access(candidate.c_str(), X_OK) == 0) {
++            return true;
++          }
++        }
++        if (sep == std::string_view::npos) {
++          break;
++        }
++        remaining.remove_prefix(sep + 1);
++      }
++    }
+     for (const char *dir : { "/usr/bin", "/usr/local/bin", "/bin" }) {
+       if (::access((std::string { dir } + "/wlr-randr").c_str(), X_OK) == 0) {
+         return true;

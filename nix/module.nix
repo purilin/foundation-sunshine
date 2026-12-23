@@ -1,0 +1,157 @@
+{
+  config,
+  lib,
+  pkgs,
+  ...
+}:
+let
+  cfg = config.services.foundation-sunshine;
+  pkg = cfg.package;
+  usingNvidia = lib.elem "nvidia" config.services.xserver.videoDrivers;
+  # When capSysAdmin = true, point security.wrappers at the real ELF binary (.sunshine-wrapped),
+  # because Linux ignores file capabilities on `#!` shell scripts created by wrapProgram.
+  sunshineBin =
+    if cfg.capSysAdmin then
+      "${config.security.wrapperDir}/foundation-sunshine"
+    else
+      lib.getExe pkg;
+in
+{
+  options.services.foundation-sunshine = {
+    enable = lib.mkEnableOption "Foundation Sunshine game streaming host (Wayland + NVIDIA)";
+
+    package = lib.mkOption {
+      type = lib.types.package;
+      default = pkgs.foundation-sunshine;
+      defaultText = lib.literalExpression "pkgs.foundation-sunshine";
+      description = ''
+        Foundation Sunshine package to use. Add `foundation-sunshine.overlays.default`
+        to `nixpkgs.overlays` or set this option explicitly.
+      '';
+    };
+
+    autoStart = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Start Foundation Sunshine automatically with graphical-session.target.";
+    };
+
+    capSysAdmin = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Grant cap_sys_admin+p via security.wrappers for KMS/DRM capture.
+        Keep false for wlroots/portal capture (e.g. Umbriel) so child apps and PipeWire
+        do not inherit root privileges.
+      '';
+    };
+
+    openFirewall = lib.mkOption {
+      type = lib.types.bool;
+      default = true;
+      description = "Open TCP/UDP streaming ports required by Sunshine / Moonlight.";
+    };
+
+    openWebUI = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = "Also open TCP port 47990 (Web UI) in the firewall. Disabled by default for LAN safety.";
+    };
+
+    users = lib.mkOption {
+      type = lib.types.listOf lib.types.str;
+      default = [ ];
+      example = [ "purilin" ];
+      description = "Existing users to add to uinput, input, video, and render groups.";
+    };
+  };
+
+  config = lib.mkIf cfg.enable {
+    assertions = [
+      {
+        assertion = !(config.services.sunshine.enable or false);
+        message = ''
+          `services.foundation-sunshine.enable` conflicts with `services.sunshine.enable`
+          on the default Sunshine/Moonlight ports (47984-48010). Disable one of them.
+        '';
+      }
+      {
+        assertion = lib.all (u: builtins.hasAttr u config.users.users) cfg.users;
+        message = "Every user listed in `services.foundation-sunshine.users` must exist in `users.users`.";
+      }
+    ];
+
+    warnings =
+      lib.optional (!config.services.avahi.enable)
+        "services.foundation-sunshine: `services.avahi.enable` is false; Moonlight LAN auto-discovery will not work."
+      ++ lib.optional (usingNvidia && !(pkg.cudaSupport or false))
+        "services.foundation-sunshine: NVIDIA driver detected but package lacks `cudaSupport`; NVENC will be unavailable."
+      ++ lib.optional (!config.services.pipewire.enable)
+        "services.foundation-sunshine: `services.pipewire.enable` is false; Wayland Portal/audio capture may be degraded.";
+
+    environment.systemPackages = [ pkg ];
+
+    # Enable Avahi mDNS publishing by default for Moonlight client discovery.
+    services.avahi = {
+      enable = lib.mkDefault true;
+      publish = {
+        enable = lib.mkDefault true;
+        userServices = lib.mkDefault true;
+      };
+    };
+
+    # Virtual input (uinput) + DualSense/DualShock uhid udev rule.
+    hardware.uinput.enable = true;
+    services.udev.packages = [ pkg ];
+    services.udev.extraRules = ''
+      KERNEL=="uhid", GROUP="input", MODE="0660", OPTIONS+="static_node=uhid", TAG+="uaccess"
+    '';
+
+    users.users = lib.genAttrs cfg.users (_: {
+      extraGroups = [
+        "uinput"
+        "input"
+        "video"
+        "render"
+      ];
+    });
+
+    security.wrappers.foundation-sunshine = lib.mkIf cfg.capSysAdmin {
+      owner = "root";
+      group = "root";
+      capabilities = "cap_sys_admin+p";
+      source = "${pkg}/bin/.sunshine-wrapped";
+    };
+
+    networking.firewall = lib.mkIf cfg.openFirewall {
+      allowedTCPPorts = [
+        47984
+        47989
+        48010
+      ]
+      ++ lib.optional cfg.openWebUI 47990;
+      allowedUDPPorts = [
+        47998
+        47999
+        48000
+        48002
+        48010
+      ];
+    };
+
+    systemd.user.services.foundation-sunshine = {
+      description = "Foundation Sunshine self-hosted game stream host";
+      wantedBy = lib.optionals cfg.autoStart [ "graphical-session.target" ];
+      partOf = [ "graphical-session.target" ];
+      after = [
+        "graphical-session.target"
+        "pipewire.service"
+      ];
+      serviceConfig = {
+        ExecStart = sunshineBin;
+        Restart = "on-failure";
+        RestartSec = "5s";
+      };
+    };
+  };
+}

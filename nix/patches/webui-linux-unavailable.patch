@@ -1,0 +1,77 @@
+diff --git a/src_assets/common/assets/web/configs/tabs/Display.vue b/src_assets/common/assets/web/configs/tabs/Display.vue
+index 360b798..3fc82be 100644
+--- a/src_assets/common/assets/web/configs/tabs/Display.vue
++++ b/src_assets/common/assets/web/configs/tabs/Display.vue
+@@ -2,6 +2,7 @@
+ import { useI18n } from 'vue-i18n'
+ import { useSettingsLive } from '../../composables/useSettingsLive.js'
+ import { useApplyNow } from '../../composables/useApplyNow.js'
++import { MBanner } from 'foundation-ui/vue'
+ import CfgSub from '../../components/cfg/CfgSub.vue'
+ import DisplayOutput from './display/DisplayOutput.vue'
+ import DisplayModes from './display/DisplayModes.vue'
+@@ -28,20 +29,29 @@ useApplyNow()
+     <DisplayModes :config="config" :resolutions="resolutions" :fps="fps" />
+   </CfgSub>
+ 
+-  <CfgSub v-if="platform === 'windows'" id="hdr" :title="$t('shell.display_hdr')">
+-    <DisplayHdr :platform="platform" :config="config" :focus="focus" />
++  <CfgSub id="hdr" :title="$t('shell.display_hdr')">
++    <DisplayHdr v-if="platform === 'windows'" :platform="platform" :config="config" :focus="focus" />
++    <MBanner v-else tone="info" icon="info">
++      Linux / Wayland 暂未适配完整动态 HDR 设置面板（当前仅保持 UI 占位，后续将按 NVENC / Wayland 色彩管理逐步接入）。
++    </MBanner>
+   </CfgSub>
+ 
+-  <CfgSub v-if="platform === 'windows'" id="quality" :title="$t('config.hdr_enhanced')">
+-    <DisplayQuality :platform="platform" />
++  <CfgSub id="quality" :title="$t('config.hdr_enhanced')">
++    <DisplayQuality v-if="platform === 'windows'" :platform="platform" />
++    <MBanner v-else tone="info" icon="info">
++      RTX HDR / DLSS NR 等画质增强依赖 Windows 驱动链路，Linux 暂不可用。
++    </MBanner>
+   </CfgSub>
+ 
+   <CfgSub id="encoders" :title="$t('shell.display_encoders')">
+     <DisplayEncoding :platform="platform" :config="config" :encoders="encoders" :focus="focus" />
+   </CfgSub>
+ 
+-  <CfgSub v-if="platform === 'windows'" id="virtual" :title="$t('shell.virtual_display')">
+-    <DisplayVirtual :config="config" :platform="platform" />
++  <CfgSub id="virtual" :title="$t('shell.virtual_display')">
++    <DisplayVirtual v-if="platform === 'windows'" :config="config" :platform="platform" />
++    <MBanner v-else tone="info" icon="info">
++      ZakoDisplay 虚拟显示器驱动仅支持 Windows；Umbriel / Wayland 虚拟输出将在后续阶段通过合成器原生接口适配。
++    </MBanner>
+   </CfgSub>
+ 
+   <CfgSub id="advanced" :title="$t('shell.display_advanced')">
+diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayAdvanced.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayAdvanced.vue
+index 11de569..e8a5470 100644
+--- a/src_assets/common/assets/web/configs/tabs/display/DisplayAdvanced.vue
++++ b/src_assets/common/assets/web/configs/tabs/display/DisplayAdvanced.vue
+@@ -95,7 +95,7 @@ const openApps = () => { window.location.href = '/apps' }
+     </MGroup>
+   </MSection>
+ 
+-  <MSection :title="x.sections.advanced.sync">
++  <MSection v-if="platform === 'windows'" :title="x.sections.advanced.sync">
+     <MGroup>
+       <NvidiaVsyncCard :config="config" :platform="platform" />
+     </MGroup>
+diff --git a/src_assets/common/assets/web/views/WebShell.vue b/src_assets/common/assets/web/views/WebShell.vue
+index 007e9f7..684d682 100644
+--- a/src_assets/common/assets/web/views/WebShell.vue
++++ b/src_assets/common/assets/web/views/WebShell.vue
+@@ -202,9 +202,9 @@ const PAGES = {
+   // (the tree of displayTree.js; 画质增强 is the control panel's page; 高级 is the last row and stands apart)
+   'display-output': { rail: 'display', place: true, path: '/config', icon: 'monitor', tone: 'primary', label: 'shell.display_output' },
+   'display-modes': { rail: 'display', place: true, path: '/config', icon: 'aspect_ratio', tone: 'secondary', label: 'shell.display_modes' },
+-  'display-hdr': { rail: 'display', place: true, windows: true, path: '/config', icon: 'hdr_on', tone: 'tertiary', label: 'shell.display_hdr' },
++  'display-hdr': { rail: 'display', place: true, path: '/config', icon: 'hdr_on', tone: 'tertiary', label: 'shell.display_hdr' },
+   'display-encoders': { rail: 'display', place: true, path: '/config', icon: 'memory', tone: 'secondary', label: 'shell.display_encoders' },
+-  vdd: { rail: 'display', place: true, windows: true, path: '/config', icon: 'desktop_windows', tone: 'success', label: 'shell.virtual_display' },
++  vdd: { rail: 'display', place: true, path: '/config', icon: 'desktop_windows', tone: 'success', label: 'shell.virtual_display' },
+   'display-advanced': { rail: 'display', place: true, apart: true, path: '/config', icon: 'tune', tone: 'primary', label: 'shell.display_advanced' },
+   // no page of its own on the host: the address is the current page with a hash (#about, #components), so it can be linked and a refresh keeps the place
+   components: { rail: 'system', path: null, hash: 'components', icon: 'monitor_heart', tone: 'success', text: (locale) => statusTexts(locale).title },

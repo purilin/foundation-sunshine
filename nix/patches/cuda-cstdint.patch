@@ -1,0 +1,12 @@
+diff --git a/src/platform/linux/cuda.cu b/src/platform/linux/cuda.cu
+index d40bea8..123581d 100644
+--- a/src/platform/linux/cuda.cu
++++ b/src/platform/linux/cuda.cu
+@@ -5,6 +5,7 @@
+ // #include <algorithm>
+ #include <helper_math.h>
+ #include <chrono>
++#include <cstdint>
+ #include <limits>
+ #include <memory>
+ #include <optional>
