@@ -1,44 +1,73 @@
 {
   lib,
   buildNpmPackage,
-  fetchNpmDeps,
+  importNpmLock,
   nodejs_22,
   src,
   version,
   foundation-ui,
   enableLinuxUiUnavailablePatch ? true,
-  # First build prints the real SRI hashes; replace lib.fakeHash with them.
-  foundationUiNpmDepsHash ? lib.fakeHash,
-  npmDepsHash ? lib.fakeHash,
 }:
 let
-  foundationUiDeps = fetchNpmDeps {
-    pname = "foundation-ui-npm-deps";
-    version = foundation-ui.shortRev or "unstable";
-    src = foundation-ui;
-    hash = foundationUiNpmDepsHash;
+  # Build foundation-ui's own node_modules directly from its package-lock.json (no manual hash!).
+  foundationUiNodeModules = importNpmLock.buildNodeModules {
+    npmRoot = foundation-ui;
+    nodejs = nodejs_22;
+  };
+
+  # Strip the external sibling symlink `"../ds5-ui-m3e"` from the lockfile passed to importNpmLock
+  # so pure-Nix evaluation never tries to read outside `src`; we wire ../ds5-ui-m3e in postUnpack.
+  rawPkg = builtins.fromJSON (builtins.readFile "${src}/package.json");
+  rawLock = builtins.fromJSON (builtins.readFile "${src}/package-lock.json");
+
+  cleanPkg = rawPkg // {
+    dependencies = builtins.removeAttrs (rawPkg.dependencies or { }) [ "foundation-ui" ];
+  };
+  cleanLock = rawLock // {
+    packages =
+      (builtins.removeAttrs (rawLock.packages or { }) [
+        "../ds5-ui-m3e"
+        "node_modules/foundation-ui"
+      ])
+      // {
+        "" = (rawLock.packages."" or { }) // {
+          dependencies = builtins.removeAttrs ((rawLock.packages."" or { }).dependencies or { }) [
+            "foundation-ui"
+          ];
+        };
+      };
   };
 in
 buildNpmPackage {
   pname = "foundation-sunshine-ui";
-  inherit version src npmDepsHash;
+  inherit version src;
 
   nodejs = nodejs_22;
 
-  # package.json references `"foundation-ui": "file:../ds5-ui-m3e"`.
-  # foundation-ui has its own dependencies (@material/web, etc.) that are NOT in
-  # foundation-sunshine's package-lock.json, so we hydrate its node_modules too.
+  # Zero-hash lockfile import (reads integrity hashes directly from package-lock.json).
+  npmDeps = importNpmLock {
+    package = cleanPkg;
+    packageLock = cleanLock;
+  };
+  npmConfigHook = importNpmLock.npmConfigHook;
+
+  # Stage foundation-ui + its hydrated node_modules at ../ds5-ui-m3e so Vite & foundationUi.js
+  # resolve both `foundation-ui/*` and `@material/web/*` cleanly inside the Nix sandbox.
   postUnpack = ''
     cp -r ${foundation-ui} "$NIX_BUILD_TOP/ds5-ui-m3e"
     chmod -R u+w "$NIX_BUILD_TOP/ds5-ui-m3e"
-    pushd "$NIX_BUILD_TOP/ds5-ui-m3e" >/dev/null
-    npmDeps=${foundationUiDeps} npm_config_offline=true npmConfigHook
-    popd >/dev/null
+    ln -s ${foundationUiNodeModules}/node_modules "$NIX_BUILD_TOP/ds5-ui-m3e/node_modules"
   '';
 
   patches = lib.optionals enableLinuxUiUnavailablePatch [
     ./patches/webui-linux-unavailable.patch
   ];
+
+  # Ensure node_modules/foundation-ui resolves to our staged sibling checkout after npmConfigHook.
+  preBuild = ''
+    rm -rf node_modules/foundation-ui
+    ln -s "$NIX_BUILD_TOP/ds5-ui-m3e" node_modules/foundation-ui
+  '';
 
   env = {
     FOUNDATION_UI_DIR = "../ds5-ui-m3e";
