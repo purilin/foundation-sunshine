@@ -1,0 +1,91 @@
+diff --git a/cmake/compile_definitions/linux.cmake b/cmake/compile_definitions/linux.cmake
+index b1b5d01..c6d2fb2 100644
+--- a/cmake/compile_definitions/linux.cmake
++++ b/cmake/compile_definitions/linux.cmake
+@@ -147,7 +147,7 @@ if(LIBDRM_FOUND AND LIBCAP_FOUND)
+     list(APPEND SUNSHINE_DEFINITIONS EGL_NO_X11=1)
+ elseif(NOT LIBDRM_FOUND)
+     message(WARNING "Missing libdrm")
+-elseif(NOT LIBDRM_FOUND)
++elseif(NOT LIBCAP_FOUND)
+     message(WARNING "Missing libcap")
+ endif()
+ 
+diff --git a/src/platform/linux/audio.cpp b/src/platform/linux/audio.cpp
+index 948dfd9..d563a5d 100644
+--- a/src/platform/linux/audio.cpp
++++ b/src/platform/linux/audio.cpp
+@@ -75,7 +75,14 @@ namespace platf {
+ 
+     ss << pa_channel_position_to_string(position_mapping[mapping[channels - 1]]);
+ 
+-    ss << " sink_properties=device.description="sv << name;
++    std::string escaped_desc;
++    for (const char *p = name; p && *p; ++p) {
++      if (*p == '\\' || *p == '"') {
++        escaped_desc.push_back('\\');
++      }
++      escaped_desc.push_back(*p);
++    }
++    ss << " sink_properties=device.description=\""sv << escaped_desc << '\"';
+     auto result = ss.str();
+ 
+     BOOST_LOG(debug) << "null-sink args: "sv << result;
+@@ -539,6 +546,7 @@ namespace platf {
+           if (!server_info) {
+             BOOST_LOG(error) << "Couldn't get pulseaudio server info: "sv << pa_strerror(pa_context_errno(ctx));
+             alarm->ring(-1);
++            return;
+           }
+ 
+           if (server_info->default_sink_name) {
+@@ -631,6 +639,7 @@ namespace platf {
+               BOOST_LOG(error) << "Couldn't get pulseaudio sink info for ["sv << sink_name
+                                << "]: "sv << pa_strerror(pa_context_errno(ctx));
+               alarm->ring(-1);
++              return;
+             }
+ 
+             alarm->ring(0);
+@@ -729,10 +738,15 @@ namespace platf {
+           return true;
+         }
+         const int status = set_sink(sink);
++        if (status != 0) {
++          // Restore failed transiently: keep ownership so a later retry can still restore it.
++          requested_sink = assigned;
++          return false;
++        }
+         // Handing the default back releases ownership: the next switch records
+         // the restored sink as the pre-stream default instead of re-restoring it.
+         requested_sink.clear();
+-        return status == 0;
++        return true;
+       }
+ 
+       int
+diff --git a/src/platform/linux/input/inputtino.cpp b/src/platform/linux/input/inputtino.cpp
+index 6f46126..7add901 100644
+--- a/src/platform/linux/input/inputtino.cpp
++++ b/src/platform/linux/input/inputtino.cpp
+@@ -6,6 +6,8 @@
+ #include <libevdev/libevdev.h>
+ 
+ #include "src/config.h"
++#include "src/logging.h"
++#include <unistd.h>
+ #include "src/platform/common.h"
+ #include "src/utility.h"
+ 
+@@ -176,7 +178,10 @@ namespace platf {
+   platform_caps::caps_t
+   get_capabilities(std::string_view) {
+     platform_caps::caps_t caps = 0;
+-    // TODO: if has_uinput
++    if (::access("/dev/uinput", W_OK) != 0) {
++      BOOST_LOG(warning) << "Virtual input disabled: /dev/uinput is missing or not writable by current user (ensure uinput module and permissions are configured)"sv;
++      return caps;
++    }
+     caps |= platform_caps::pen_touch;
+ 
+     // We support controller touchpad input only when emulating the PS5 controller

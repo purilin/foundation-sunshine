@@ -128,6 +128,7 @@ let
       ./patches/nvenc-linux-version-check.patch
       ./patches/linux-web-dir-env.patch
       ./patches/linux-display-layout-api.patch
+      ./patches/linux-backend-fixes.patch
     ];
 
     postPatch = ''
