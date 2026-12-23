@@ -133,6 +133,12 @@ in
       example = [ "purilin" ];
       description = "Existing users to add to uinput, input, video, and render groups.";
     };
+
+    extraPath = lib.mkOption {
+      type = lib.types.listOf lib.types.package;
+      default = [ ];
+      description = "Additional packages appended to the foundation-sunshine user service PATH (e.g. steam, pulseaudio).";
+    };
   };
 
   config = lib.mkIf cfg.enable {
@@ -195,8 +201,8 @@ in
 
     security.wrappers.foundation-sunshine = lib.mkIf needsWrapper {
       owner = "root";
-      group = if cfg.users != [ ] then "video" else "root";
-      permissions = if cfg.users != [ ] then "0550" else "0555";
+      group = "video";
+      permissions = "0550";
       capabilities = wrapperCaps;
       source = wrapperSource;
     };
@@ -212,6 +218,7 @@ in
         47998
         47999
         48000
+        48001
         48002
         48010
       ];
@@ -222,11 +229,12 @@ in
       path = [
         pkgs.wlr-randr
         pkgs.xdg-utils
-      ];
+      ] ++ cfg.extraPath;
       environment = lib.optionalAttrs (pkg ? ui) {
         SUNSHINE_WEB_DIR = "${pkg.ui}/build/assets/web/";
       };
       wantedBy = lib.optionals cfg.autoStart [ "graphical-session.target" ];
+      wants = lib.optionals hasPipeWirePulse [ "pipewire-pulse.service" ];
       partOf = [ "graphical-session.target" ];
       after = [
         "graphical-session.target"
