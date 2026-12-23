@@ -61,6 +61,7 @@
   libsecret,
   libwebp,
   coreutils,
+  wlr-randr,
   cudaSupport ? true,
   cudaPackages ? { },
   # Turing -> Blackwell; override via `.override { cudaArchitectures = [ "89" ]; }` if desired.
@@ -135,9 +136,15 @@ stdenv'.mkDerivation (finalAttrs: {
 
   postPatch = ''
     # Use system Boost from nixpkgs instead of FetchContent network download.
+    # System Boost CONFIG mode does not export separate targets for header-only libs (asio, beast, etc.),
+    # so find compiled components and alias header-only Boost::* targets to Boost::headers.
     substituteInPlace cmake/dependencies/Boost_Sunshine.cmake \
       --replace-fail 'set(BOOST_VERSION "1.92.0")' 'set(BOOST_VERSION "${boost.version}")' \
-      --replace-fail 'set(BOOST_RELEASE_VERSION "1.92.0")' 'set(BOOST_RELEASE_VERSION "${boost.version}")'
+      --replace-fail 'set(BOOST_RELEASE_VERSION "1.92.0")' 'set(BOOST_RELEASE_VERSION "${boost.version}")' \
+      --replace-fail 'find_package(Boost CONFIG ''${BOOST_VERSION} EXACT COMPONENTS ''${BOOST_COMPONENTS})' \
+        'find_package(Boost CONFIG ''${BOOST_VERSION} EXACT REQUIRED COMPONENTS atomic filesystem locale log process program_options regex thread OPTIONAL_COMPONENTS system)' \
+      --replace-fail 'foreach(_boost_header_only format optional random)' \
+        'foreach(_boost_header_only asio beast crc format function math optional property_tree random system uuid)'
     echo 'set(FETCH_CONTENT_BOOST_USED TRUE)' >> cmake/dependencies/Boost_Sunshine.cmake
 
     # Require system nlohmann_json instead of falling back to FetchContent.
@@ -280,7 +287,7 @@ stdenv'.mkDerivation (finalAttrs: {
   # autoAddDriverRunpath bakes /run/opengl-driver/lib into DT_RUNPATH (survives AT_SECURE=1
   # and avoids polluting child processes with LD_LIBRARY_PATH).
   postFixup = ''
-    wrapProgram "$out/bin/sunshine" "''${qtWrapperArgs[@]}"
+    wrapProgram "$out/bin/sunshine" "''${qtWrapperArgs[@]}" --prefix PATH : "${lib.makeBinPath [ wlr-randr ]}"
   '';
 
   doInstallCheck = true;
