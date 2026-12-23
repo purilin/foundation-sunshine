@@ -30,17 +30,20 @@ in
       '';
     };
 
-    enablePanel = lib.mkOption {
+    enableWebUILauncher = lib.mkOption {
       type = lib.types.bool;
       default = true;
-      description = "Install the native GTK4 + Libadwaita Foundation Sunshine control panel and desktop entry.";
+      description = ''
+        Install a lightweight Chrome app-mode `.desktop` launcher (`foundation-sunshine-webui`)
+        for the local Foundation Sunshine WebUI.
+      '';
     };
 
-    panelPackage = lib.mkOption {
+    webUILauncherPackage = lib.mkOption {
       type = lib.types.package;
-      default = pkgs.foundation-sunshine-panel;
-      defaultText = lib.literalExpression "pkgs.foundation-sunshine-panel";
-      description = "Native GTK4 + Libadwaita control panel package to install when `enablePanel` is true.";
+      default = pkgs.foundation-sunshine-webui;
+      defaultText = lib.literalExpression "pkgs.foundation-sunshine-webui";
+      description = "WebUI desktop launcher package to install when `enableWebUILauncher` is true.";
     };
 
     autoStart = lib.mkOption {
@@ -51,11 +54,11 @@ in
 
     capSysAdmin = lib.mkOption {
       type = lib.types.bool;
-      default = false;
+      default = true;
       description = ''
         Grant cap_sys_admin+p via security.wrappers for KMS/DRM capture.
-        Keep false for wlroots/portal capture (e.g. Umbriel) so child apps and PipeWire
-        do not inherit root privileges.
+        Enabled by default because compositors without `wlr-export-dmabuf` (such as Umbriel)
+        require KMS capture on Linux.
       '';
     };
 
@@ -100,9 +103,9 @@ in
       ++ lib.optional (usingNvidia && !(pkg.cudaSupport or false))
         "services.foundation-sunshine: NVIDIA driver detected but package lacks `cudaSupport`; NVENC will be unavailable."
       ++ lib.optional (!config.services.pipewire.enable)
-        "services.foundation-sunshine: `services.pipewire.enable` is false; Wayland Portal/audio capture may be degraded.";
+        "services.foundation-sunshine: `services.pipewire.enable` is false; PipeWire audio capture and virtual microphone may be degraded.";
 
-    environment.systemPackages = [ pkg ] ++ lib.optional cfg.enablePanel cfg.panelPackage;
+    environment.systemPackages = [ pkg ] ++ lib.optional cfg.enableWebUILauncher cfg.webUILauncherPackage;
 
     # Enable Avahi mDNS publishing by default for Moonlight client discovery.
     services.avahi = {
@@ -155,7 +158,10 @@ in
 
     systemd.user.services.foundation-sunshine = {
       description = "Foundation Sunshine self-hosted game stream host";
-      path = [ pkgs.wlr-randr ];
+      path = [
+        pkgs.wlr-randr
+        pkgs.xdg-utils
+      ];
       wantedBy = lib.optionals cfg.autoStart [ "graphical-session.target" ];
       partOf = [ "graphical-session.target" ];
       after = [

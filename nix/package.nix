@@ -62,6 +62,7 @@
   libwebp,
   coreutils,
   wlr-randr,
+  xdg-utils,
   cudaSupport ? true,
   cudaPackages ? { },
   # Turing -> Blackwell; override via `.override { cudaArchitectures = [ "89" ]; }` if desired.
@@ -287,8 +288,14 @@ stdenv'.mkDerivation (finalAttrs: {
 
   # autoAddDriverRunpath bakes /run/opengl-driver/lib into DT_RUNPATH (survives AT_SECURE=1
   # and avoids polluting child processes with LD_LIBRARY_PATH).
+  postInstall = ''
+    # Avoid duplicate headless launcher entries in desktop menus; systemd auto-starts the service
+    # and `foundation-sunshine-webui` provides the Chrome app-mode launcher + restart action.
+    rm -f "$out/share/applications/sunshine.desktop"           "$out/share/applications/sunshine_terminal.desktop"
+  '';
+
   postFixup = ''
-    wrapProgram "$out/bin/sunshine" "''${qtWrapperArgs[@]}" --prefix PATH : "${lib.makeBinPath [ wlr-randr ]}"
+    wrapProgram "$out/bin/sunshine" "''${qtWrapperArgs[@]}" --prefix PATH : "${lib.makeBinPath [ wlr-randr xdg-utils ]}"
   '';
 
   doInstallCheck = true;

@@ -84,7 +84,7 @@
         };
       rev = self.shortRev or self.dirtyShortRev or "dirty";
       lastModifiedDate = self.lastModifiedDate or "19700101";
-      panelVersion = "0-unstable-${lib.concatStringsSep "-" [
+      pkgVersion = "0-unstable-${lib.concatStringsSep "-" [
         (builtins.substring 0 4 lastModifiedDate)
         (builtins.substring 4 2 lastModifiedDate)
         (builtins.substring 6 2 lastModifiedDate)
@@ -125,8 +125,8 @@
             ;
           cudaSupport = final.config.cudaSupport or final.stdenv.hostPlatform.isx86_64;
         };
-        foundation-sunshine-panel = final.callPackage ./nix/panel.nix {
-          version = panelVersion;
+        foundation-sunshine-webui = final.callPackage ./nix/webui-launcher.nix {
+          version = pkgVersion;
         };
       };
 
@@ -146,8 +146,8 @@
               ;
             cudaSupport = false;
           };
-          foundation-sunshine-panel = pkgs.callPackage ./nix/panel.nix {
-            version = panelVersion;
+          foundation-sunshine-webui = pkgs.callPackage ./nix/webui-launcher.nix {
+            version = pkgVersion;
           };
           default =
             if system == "x86_64-linux" then

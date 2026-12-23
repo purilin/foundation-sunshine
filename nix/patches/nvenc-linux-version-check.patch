@@ -1,6 +1,6 @@
 --- a/src/nvenc/linux/nvenc_cuda.cpp
 +++ b/src/nvenc/linux/nvenc_cuda.cpp
-@@ -83,10 +83,13 @@
+@@ -83,9 +83,12 @@
        BOOST_LOG(error) << "NvEnc: failed to query the driver's NVENC API version";
        return false;
      }
