@@ -31,10 +31,25 @@ index 88f0a6c..2f6a6ff 100644
    { value: 'inherit', label: t('apps.rtx_hdr_inherit') },
    { value: 'on', label: t('apps.rtx_hdr_on') },
 diff --git a/src_assets/common/assets/web/composables/useComponentStatus.js b/src_assets/common/assets/web/composables/useComponentStatus.js
-index 8e63f86..7df1962 100644
+index 8e63f86..57bc285 100644
 --- a/src_assets/common/assets/web/composables/useComponentStatus.js
 +++ b/src_assets/common/assets/web/composables/useComponentStatus.js
-@@ -43,12 +43,12 @@ export function useComponentStatus({ locale, openPage, openAbout } = {}) {
+@@ -27,7 +27,13 @@ export function useComponentStatus({ locale, openPage, openAbout } = {}) {
+   const hooks = { openUpdate: null }
+   const live = useShellLive()
+   const update = useUpdateStatus()
+-  const config = async (fresh) => (fresh || !live.config.value ? (live.config.value = await apiJson('/api/config')) : live.config.value)
++  let configInflight = null
++  const config = async (fresh) => {
++    if (!fresh && live.config.value) return live.config.value
++    if (!fresh && configInflight) return configInflight
++    configInflight = apiJson('/api/config').then((c) => { live.config.value = c; return c }).finally(() => { configInflight = null })
++    return configInflight
++  }
+   const encoderOf = (cfg) => (cfg ? { active: cfg.active_encoder, hevc: cfg.hevc_mode, av1: cfg.av1_mode } : null)
+   const hostOf = (cfg) => ({ version: cfg?.version, reachable: !!cfg, update: update.state.value === 'available' ? 'available' : update.state.value === 'latest' ? 'latest' : update.state.value === 'error' ? 'error' : '', next: update.nextVersion.value || '' })
+ 
+@@ -43,12 +49,12 @@ export function useComponentStatus({ locale, openPage, openAbout } = {}) {
      openPage,
      sources: {
        vdd: () => apiJson('/api/vdd/status'),
@@ -50,7 +65,7 @@ index 8e63f86..7df1962 100644
      actions: {
        vdd: { note: 'viaPanel' }, usb: { note: 'viaPanel' }, vigem: { note: 'viaPanel' }, mouse: { note: 'viaPanel' }, vulkan: { note: 'viaPanel' }, mic: { note: 'viaPanel' },
 diff --git a/src_assets/common/assets/web/composables/useDisplayLive.js b/src_assets/common/assets/web/composables/useDisplayLive.js
-index a1b5af6..0887c56 100644
+index a1b5af6..1c6d817 100644
 --- a/src_assets/common/assets/web/composables/useDisplayLive.js
 +++ b/src_assets/common/assets/web/composables/useDisplayLive.js
 @@ -1,4 +1,5 @@
@@ -105,7 +120,7 @@ index a1b5af6..0887c56 100644
 +        const clamped = SCALES.includes(pct) ? pct : Math.min(300, Math.max(100, Math.round(pct / 25) * 25))
 +        model.value = { resolution: `${picked.width}x${picked.height}`, refresh: hz, scale: clamped }
 +      }
-+    } catch { /* non-Linux or layout API unavailable */ }
++    } catch { linuxOutput = null; live.value = false }
      loading.value = false
    }
    watch(target, load)
@@ -114,7 +129,7 @@ index a1b5af6..0887c56 100644
  
    async function apply({ kind }) {
 -    if (!invoke) return
-+    if (!invoke && !linuxOutput) return
++    if (!invoke && (kind !== 'scale' || !linuxOutput)) return
      state.value = 'applying'
      error.value = ''
      try {

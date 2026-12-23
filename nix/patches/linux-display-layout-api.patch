@@ -428,7 +428,7 @@ index 542970a..9830e29 100644
      server.resource["^/api/usbip-root/status$"]["GET"] = getUsbipRootStatus;
      server.resource["^/api/usbip-root/repair$"]["POST"] = repairUsbipRoot;
 diff --git a/src/display_device/vdd_utils.cpp b/src/display_device/vdd_utils.cpp
-index ed49234..2c24b19 100644
+index ed49234..f3f7193 100644
 --- a/src/display_device/vdd_utils.cpp
 +++ b/src/display_device/vdd_utils.cpp
 @@ -1009,6 +1009,7 @@ namespace display_device {
@@ -444,7 +444,7 @@ index ed49234..2c24b19 100644
  #include "src/platform/linux/vdd_instances.h"
  #include "src/platform/linux/vdd_primary_plan.h"
 +#include "src/platform/linux/wlr_randr.h"
-+#include <fcntl.h>
++#include <cmath>
 +#include <nlohmann/json.hpp>
 +#include <sys/stat.h>
 +#include <unistd.h>
