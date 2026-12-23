@@ -1,0 +1,641 @@
+diff --git a/src/confighttp/diagnostics.cpp b/src/confighttp/diagnostics.cpp
+index 542970a..9830e29 100644
+--- a/src/confighttp/diagnostics.cpp
++++ b/src/confighttp/diagnostics.cpp
+@@ -22,6 +22,15 @@
+ #ifndef _WIN32
+   #include "src/platform/linux/mic_status.h"
+ #endif
++#if defined(__linux__)
++  #include "src/platform/linux/wlr_randr.h"
++  #include <cerrno>
++  #include <cmath>
++  #include <cstdlib>
++  #include <fcntl.h>
++  #include <sys/stat.h>
++  #include <unistd.h>
++#endif
+ #ifdef _WIN32
+   #include "src/spatial_audio/mat_capture_process.h"
+ #endif
+@@ -727,6 +736,397 @@ namespace confighttp::diagnostics {
+       response->write(output.dump(), headers);
+     }
+ 
++#if defined(__linux__)
++    bool
++    is_safe_output_name(const std::string &name) {
++      if (name.empty() || name.size() > 64) {
++        return false;
++      }
++      for (unsigned char c : name) {
++        const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                        (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
++        if (!ok) {
++          return false;
++        }
++      }
++      return true;
++    }
++
++    bool
++    is_valid_transform(const std::string &tr) {
++      return tr == "normal" || tr == "90" || tr == "180" || tr == "270";
++    }
++
++    bool
++    is_valid_side(const std::string &side) {
++      return side.empty() || side == "left" || side == "right" ||
++             side == "top" || side == "bottom" || side == "custom";
++    }
++
++    // Locale-independent formatting for scale in [0.5, 4.0] with up to 2 decimals.
++    std::string
++    format_scale_arg(double scale) {
++      const long hundredths = std::lround(scale * 100.0);
++      const long whole = hundredths / 100;
++      const long frac = std::abs(hundredths % 100);
++      if (frac == 0) {
++        return std::to_string(whole);
++      }
++      if (frac % 10 == 0) {
++        return std::to_string(whole) + "." + std::to_string(frac / 10);
++      }
++      return std::to_string(whole) + (frac < 10 ? ".0" : ".") + std::to_string(frac);
++    }
++
++    std::filesystem::path
++    vdd_layout_file_path() {
++      return platf::appdata() / "vdd_layout.json";
++    }
++
++    bool
++    read_regular_file_nofollow(const std::filesystem::path &path, std::string &out_content) {
++      const int fd = ::open(path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++      if (fd < 0) {
++        return false;
++      }
++      struct stat st {};
++      if (::fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0 || st.st_size > 65536) {
++        ::close(fd);
++        return false;
++      }
++      out_content.clear();
++      out_content.reserve(static_cast<std::size_t>(st.st_size));
++      char buf[4096];
++      while (true) {
++        const ssize_t n = ::read(fd, buf, sizeof(buf));
++        if (n < 0) {
++          if (errno == EINTR) {
++            continue;
++          }
++          ::close(fd);
++          return false;
++        }
++        if (n == 0) {
++          break;
++        }
++        if (out_content.size() + static_cast<std::size_t>(n) > 65536) {
++          ::close(fd);
++          return false;
++        }
++        out_content.append(buf, static_cast<std::size_t>(n));
++      }
++      ::close(fd);
++      return true;
++    }
++
++    nlohmann::json
++    load_saved_vdd_position() {
++      std::string raw;
++      if (!read_regular_file_nofollow(vdd_layout_file_path(), raw)) {
++        return nullptr;
++      }
++      try {
++        auto doc = nlohmann::json::parse(raw);
++        if (doc.is_object() && doc.contains("x") && doc.contains("y") &&
++            doc["x"].is_number_integer() && doc["y"].is_number_integer()) {
++          const int x = doc["x"].get<int>();
++          const int y = doc["y"].get<int>();
++          if (x >= -32768 && x <= 32768 && y >= -32768 && y <= 32768) {
++            nlohmann::json out {
++              { "x", x },
++              { "y", y },
++            };
++            if (doc.contains("side") && doc["side"].is_string()) {
++              const auto side = doc["side"].get<std::string>();
++              if (is_valid_side(side) && !side.empty()) {
++                out["side"] = side;
++              }
++            }
++            if (doc.contains("scale") && doc["scale"].is_number()) {
++              const double s = doc["scale"].get<double>();
++              if (std::isfinite(s) && s >= 0.5 && s <= 4.0) {
++                out["scale"] = s;
++              }
++            }
++            if (doc.contains("transform") && doc["transform"].is_string()) {
++              const auto tr = doc["transform"].get<std::string>();
++              if (is_valid_transform(tr)) {
++                out["transform"] = tr;
++              }
++            }
++            return out;
++          }
++        }
++      }
++      catch (...) {
++      }
++      return nullptr;
++    }
++
++    bool
++    save_vdd_position(int x, int y, const std::string &side, double scale, const std::string &transform) {
++      std::error_code ec;
++      const auto path = vdd_layout_file_path();
++      std::filesystem::create_directories(path.parent_path(), ec);
++      if (ec) {
++        return false;
++      }
++
++      nlohmann::json doc {
++        { "x", x },
++        { "y", y },
++        { "scale", scale },
++        { "transform", transform },
++      };
++      if (!side.empty() && is_valid_side(side)) {
++        doc["side"] = side;
++      }
++      const std::string payload = doc.dump(2) + "\n";
++
++      std::string tmpl = (path.parent_path() / ".vdd_layout.XXXXXX").string();
++      const int fd = ::mkstemp(tmpl.data());
++      if (fd < 0) {
++        return false;
++      }
++      (void) ::fchmod(fd, 0600);
++
++      bool ok = true;
++      std::size_t written = 0;
++      while (written < payload.size()) {
++        const ssize_t n = ::write(fd, payload.data() + written, payload.size() - written);
++        if (n < 0) {
++          if (errno == EINTR) {
++            continue;
++          }
++          ok = false;
++          break;
++        }
++        written += static_cast<std::size_t>(n);
++      }
++      if (ok && ::fsync(fd) != 0) {
++        ok = false;
++      }
++      if (::close(fd) != 0) {
++        ok = false;
++      }
++      if (!ok) {
++        ::unlink(tmpl.c_str());
++        return false;
++      }
++      if (::rename(tmpl.c_str(), path.c_str()) != 0) {
++        ::unlink(tmpl.c_str());
++        return false;
++      }
++      return true;
++    }
++
++    nlohmann::json
++    serialize_wlr_outputs(const platf::wlr_randr::state_t &state, const std::string &vdd_connector) {
++      nlohmann::json arr = nlohmann::json::array();
++      for (const auto &head : state.heads) {
++        unsigned int width = 0;
++        unsigned int height = 0;
++        double refresh = 0.0;
++        for (const auto &m : head.modes) {
++          if (m.current) {
++            width = m.width;
++            height = m.height;
++            refresh = m.refresh;
++            break;
++          }
++        }
++        if (width == 0 && !head.modes.empty()) {
++          const auto &m = head.modes.front();
++          width = m.width;
++          height = m.height;
++          refresh = m.refresh;
++        }
++        arr.push_back(nlohmann::json {
++          { "name", head.name },
++          { "description", head.description },
++          { "enabled", head.enabled },
++          { "x", head.x },
++          { "y", head.y },
++          { "width", width },
++          { "height", height },
++          { "refresh", refresh },
++          { "scale", head.scale },
++          { "transform", head.transform },
++          { "is_virtual", !vdd_connector.empty() && head.name == vdd_connector },
++        });
++      }
++      return arr;
++    }
++
++    void
++    getDisplayLayout(resp_https_t response, req_https_t request) {
++      if (!authenticate(response, request)) return;
++      const std::string vdd_connector = display_device::vdd_utils::live_virtual_display_connector();
++      const auto state = platf::wlr_randr::query();
++      const bool supported = !state.heads.empty();
++      send_response(response, nlohmann::json {
++        { "status", true },
++        { "backend", supported ? "wlr-randr" : "unavailable" },
++        { "vdd_connector", vdd_connector },
++        { "outputs", serialize_wlr_outputs(state, vdd_connector) },
++        { "saved_vdd_position", load_saved_vdd_position() },
++      });
++    }
++
++    void
++    postDisplayLayout(resp_https_t response, req_https_t request) {
++      if (!authenticate(response, request)) return;
++      nlohmann::json body;
++      try {
++        body = nlohmann::json::parse(request->content.string());
++      }
++      catch (const std::exception &e) {
++        send_response(response, nlohmann::json { { "status", false }, { "error", e.what() } });
++        return;
++      }
++
++      if (!body.is_object()) {
++        send_response(response, nlohmann::json { { "status", false }, { "error", "Invalid JSON payload" } });
++        return;
++      }
++
++      // 1. Validate vdd_position (do NOT persist until all validation and --dryrun succeed).
++      bool has_vdd_pos = false;
++      int vx = 0;
++      int vy = 0;
++      double vscale = 1.0;
++      std::string vtransform = "normal";
++      std::string vside;
++      if (body.contains("vdd_position") && body["vdd_position"].is_object()) {
++        const auto &vp = body["vdd_position"];
++        if (!vp.contains("x") || !vp.contains("y") || !vp["x"].is_number_integer() || !vp["y"].is_number_integer()) {
++          send_response(response, nlohmann::json { { "status", false }, { "error", "vdd_position requires integer x and y" } });
++          return;
++        }
++        vx = vp["x"].get<int>();
++        vy = vp["y"].get<int>();
++        if (vx < -32768 || vx > 32768 || vy < -32768 || vy > 32768) {
++          send_response(response, nlohmann::json { { "status", false }, { "error", "vdd_position out of bounds" } });
++          return;
++        }
++        if (vp.contains("scale")) {
++          if (!vp["scale"].is_number()) {
++            send_response(response, nlohmann::json { { "status", false }, { "error", "vdd_position.scale must be a number" } });
++            return;
++          }
++          vscale = vp["scale"].get<double>();
++          if (!std::isfinite(vscale) || vscale < 0.5 || vscale > 4.0) {
++            send_response(response, nlohmann::json { { "status", false }, { "error", "vdd_position.scale must be between 0.5 and 4.0" } });
++            return;
++          }
++        }
++        if (vp.contains("transform")) {
++          if (!vp["transform"].is_string() || !is_valid_transform(vp["transform"].get<std::string>())) {
++            send_response(response, nlohmann::json { { "status", false }, { "error", "vdd_position.transform must be normal, 90, 180, or 270" } });
++            return;
++          }
++          vtransform = vp["transform"].get<std::string>();
++        }
++        if (vp.contains("side")) {
++          if (!vp["side"].is_string() || !is_valid_side(vp["side"].get<std::string>())) {
++            send_response(response, nlohmann::json { { "status", false }, { "error", "vdd_position.side must be left, right, top, bottom, or custom" } });
++            return;
++          }
++          vside = vp["side"].get<std::string>();
++        }
++        has_vdd_pos = true;
++      }
++
++      // 2. Validate outputs and construct wlr-randr arguments.
++      std::string args;
++      if (body.contains("outputs") && body["outputs"].is_array() && !body["outputs"].empty()) {
++        for (const auto &item : body["outputs"]) {
++          if (!item.is_object() || !item.contains("name") || !item["name"].is_string() ||
++              !item.contains("x") || !item["x"].is_number_integer() ||
++              !item.contains("y") || !item["y"].is_number_integer()) {
++            send_response(response, nlohmann::json { { "status", false }, { "error", "Each output requires string name and integer x, y" } });
++            return;
++          }
++          const std::string name = item["name"].get<std::string>();
++          const int x = item["x"].get<int>();
++          const int y = item["y"].get<int>();
++          if (!is_safe_output_name(name) || x < -32768 || x > 32768 || y < -32768 || y > 32768) {
++            send_response(response, nlohmann::json { { "status", false }, { "error", "Invalid output name or coordinates" } });
++            return;
++          }
++          if (!args.empty()) {
++            args += ' ';
++          }
++          args += "--output '" + name + "' --pos=" + std::to_string(x) + "," + std::to_string(y);
++          if (item.contains("scale")) {
++            if (!item["scale"].is_number()) {
++              send_response(response, nlohmann::json { { "status", false }, { "error", "Output scale must be a number" } });
++              return;
++            }
++            const double sc = item["scale"].get<double>();
++            if (!std::isfinite(sc) || sc < 0.5 || sc > 4.0) {
++              send_response(response, nlohmann::json { { "status", false }, { "error", "Output scale must be between 0.5 and 4.0" } });
++              return;
++            }
++            args += " --scale " + format_scale_arg(sc);
++          }
++          if (item.contains("transform")) {
++            if (!item["transform"].is_string() || !is_valid_transform(item["transform"].get<std::string>())) {
++              send_response(response, nlohmann::json { { "status", false }, { "error", "Output transform must be normal, 90, 180, or 270" } });
++              return;
++            }
++            args += " --transform " + item["transform"].get<std::string>();
++          }
++        }
++      }
++
++      // 3. Apply live layout via wlr-randr (--dryrun first) if outputs were supplied.
++      bool applied = false;
++      std::string apply_error;
++      if (!args.empty()) {
++        if (!platf::wlr_randr::available()) {
++          apply_error = "wlr-randr is not available";
++        }
++        else {
++          const auto dry = platf::wlr_randr::run(args + " --dryrun", platf::wlr_randr::kProbeTimeout);
++          if (dry.exit_code != 0) {
++            apply_error = dry.output.empty() ? "Compositor rejected layout (--dryrun failed)" : dry.output;
++          }
++          else {
++            const auto res = platf::wlr_randr::run(args, platf::wlr_randr::kChangeTimeout);
++            if (res.exit_code != 0) {
++              apply_error = res.output.empty() ? "Failed to apply layout via wlr-randr" : res.output;
++            }
++            else {
++              applied = true;
++            }
++          }
++        }
++      }
++
++      // 4. Persist vdd_position only after validation & live apply succeeded (or when no live outputs were supplied).
++      bool saved = false;
++      if (apply_error.empty() && has_vdd_pos) {
++        saved = save_vdd_position(vx, vy, vside, vscale, vtransform);
++      }
++
++      const std::string vdd_connector = display_device::vdd_utils::live_virtual_display_connector();
++      const auto state = platf::wlr_randr::query();
++      nlohmann::json out {
++        { "status", apply_error.empty() },
++        { "applied", applied },
++        { "saved", saved },
++        { "vdd_connector", vdd_connector },
++        { "outputs", serialize_wlr_outputs(state, vdd_connector) },
++        { "saved_vdd_position", load_saved_vdd_position() },
++      };
++      if (!apply_error.empty()) {
++        out["error"] = apply_error;
++      }
++      send_response(response, out);
++    }
++#endif
++
+   }  // namespace
+ 
+   void
+@@ -743,6 +1143,10 @@ namespace confighttp::diagnostics {
+     // Virtual display status is cross-platform (the Linux backend reports
+     // its own readiness); the Vulkan HDR bridge stays Windows-only.
+     server.resource["^/api/vdd/status$"]["GET"] = getVddStatus;
++#if defined(__linux__)
++    server.resource["^/api/display/layout$"]["GET"] = getDisplayLayout;
++    server.resource["^/api/display/layout$"]["POST"] = postDisplayLayout;
++#endif
+ #ifdef _WIN32
+     server.resource["^/api/usbip-root/status$"]["GET"] = getUsbipRootStatus;
+     server.resource["^/api/usbip-root/repair$"]["POST"] = repairUsbipRoot;
+diff --git a/src/display_device/vdd_utils.cpp b/src/display_device/vdd_utils.cpp
+index ed49234..2c24b19 100644
+--- a/src/display_device/vdd_utils.cpp
++++ b/src/display_device/vdd_utils.cpp
+@@ -1009,6 +1009,7 @@ namespace display_device {
+ 
+ #include "vdd_utils.h"
+ 
++#include <cerrno>
+ #include <fcntl.h>
+ #include <poll.h>
+ #include <signal.h>
+@@ -1050,6 +1051,11 @@ namespace display_device {
+ #include "src/platform/linux/vdd_edid.h"
+ #include "src/platform/linux/vdd_instances.h"
+ #include "src/platform/linux/vdd_primary_plan.h"
++#include "src/platform/linux/wlr_randr.h"
++#include <fcntl.h>
++#include <nlohmann/json.hpp>
++#include <sys/stat.h>
++#include <unistd.h>
+ 
+ namespace pt = boost::property_tree;
+ 
+@@ -2914,7 +2920,7 @@ namespace display_device::vdd_utils {
+   bool
+   create_vdd_monitor(const std::string &client_identifier, const hdr_brightness_t &hdr_brightness, const physical_size_t &physical_size) {
+     elevated_caps caps;
+-    std::lock_guard lock { state_mutex };
++    std::unique_lock lock { state_mutex };
+ 
+     // The shared fields are about to describe the *requested* display, so the
+     // previous client's view has to be saved into its own record first: that is
+@@ -3224,15 +3230,175 @@ namespace display_device::vdd_utils {
+       active_edid_content = instances.back().edid_content;
+     }
+ 
+-    if (const auto total = vdd_instances::live_count(records_locked()); total > 1) {
+-      BOOST_LOG(info) << "vdd: "sv << total << " virtual displays are now live, one per client"sv;
++    const auto live_total = vdd_instances::live_count(records_locked());
++    if (live_total > 1) {
++      BOOST_LOG(info) << "vdd: "sv << live_total << " virtual displays are now live, one per client"sv;
+     }
+ 
+     // The view now describes the display that was just created: the rollback
+     // would erase exactly that.
+     restore_view.armed = false;
+ 
+-    BOOST_LOG(info) << "vdd: virtual display is live on "sv << card << '-' << connector;
++    const std::string live_card = card;
++    const std::string live_connector = connector;
++    // Release state_mutex before invoking external compositor tooling (wlr-randr).
++    lock.unlock();
++
++    // Apply saved user-configured virtual display layout (position, scale, transform) if present.
++    if (live_total <= 1 && !live_connector.empty() && platf::wlr_randr::available()) {
++      auto is_safe_name = [](const std::string &name) {
++        if (name.empty() || name.size() > 64) {
++          return false;
++        }
++        for (unsigned char c : name) {
++          const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
++                          (c >= '0' && c <= '9') || c == '-' || c == '_' || c == '.';
++          if (!ok) {
++            return false;
++          }
++        }
++        return true;
++      };
++      auto format_scale = [](double sc) {
++        const long hundredths = std::lround(sc * 100.0);
++        const long whole = hundredths / 100;
++        const long frac = std::abs(hundredths % 100);
++        if (frac == 0) {
++          return std::to_string(whole);
++        }
++        if (frac % 10 == 0) {
++          return std::to_string(whole) + "." + std::to_string(frac / 10);
++        }
++        return std::to_string(whole) + (frac < 10 ? ".0" : ".") + std::to_string(frac);
++      };
++      auto logical_dims = [](const platf::wlr_randr::head_t &h, double override_scale, const std::string &override_tr) {
++        unsigned int w = 1920;
++        unsigned int ht = 1080;
++        for (const auto &m : h.modes) {
++          if (m.current) {
++            w = m.width;
++            ht = m.height;
++            break;
++          }
++        }
++        if (w == 0 && !h.modes.empty()) {
++          w = h.modes.front().width;
++          ht = h.modes.front().height;
++        }
++        const double sc = override_scale > 0.0 ? override_scale : (h.scale > 0.0 ? h.scale : 1.0);
++        const std::string &tr = override_tr.empty() ? h.transform : override_tr;
++        const bool rot = (tr == "90" || tr == "270");
++        const int lw = std::max(320, static_cast<int>(std::lround(static_cast<double>(rot ? ht : w) / sc)));
++        const int lh = std::max(240, static_cast<int>(std::lround(static_cast<double>(rot ? w : ht) / sc)));
++        return std::pair<int, int> { lw, lh };
++      };
++
++      if (is_safe_name(live_connector)) {
++        const auto layout_path = platf::appdata() / "vdd_layout.json";
++        const int fd = ::open(layout_path.c_str(), O_RDONLY | O_NOFOLLOW | O_CLOEXEC);
++        if (fd >= 0) {
++          struct stat st {};
++          std::string raw;
++          bool read_ok = (::fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 0 && st.st_size <= 65536);
++          if (read_ok) {
++            raw.reserve(static_cast<std::size_t>(st.st_size));
++            char buf[4096];
++            while (true) {
++              const ssize_t n = ::read(fd, buf, sizeof(buf));
++              if (n < 0) {
++                if (errno == EINTR) continue;
++                read_ok = false;
++                break;
++              }
++              if (n == 0) break;
++              if (raw.size() + static_cast<std::size_t>(n) > 65536) {
++                read_ok = false;
++                break;
++              }
++              raw.append(buf, static_cast<std::size_t>(n));
++            }
++          }
++          ::close(fd);
++
++          if (read_ok) {
++            try {
++              const auto doc = nlohmann::json::parse(raw);
++              if (doc.is_object() && doc.contains("x") && doc.contains("y") &&
++                  doc["x"].is_number_integer() && doc["y"].is_number_integer()) {
++                int px = doc["x"].get<int>();
++                int py = doc["y"].get<int>();
++                if (px >= -32768 && px <= 32768 && py >= -32768 && py <= 32768) {
++                  double sc = 0.0;
++                  if (doc.contains("scale") && doc["scale"].is_number()) {
++                    const double s = doc["scale"].get<double>();
++                    if (std::isfinite(s) && s >= 0.5 && s <= 4.0) {
++                      sc = s;
++                    }
++                  }
++                  std::string tr;
++                  if (doc.contains("transform") && doc["transform"].is_string()) {
++                    const auto t = doc["transform"].get<std::string>();
++                    if (t == "normal" || t == "90" || t == "180" || t == "270") {
++                      tr = t;
++                    }
++                  }
++                  const std::string side = (doc.contains("side") && doc["side"].is_string()) ? doc["side"].get<std::string>() : "";
++
++                  // Recompute relative coordinates dynamically if anchored to a side or if headless.
++                  const auto state = platf::wlr_randr::query();
++                  const platf::wlr_randr::head_t *phys = nullptr;
++                  const platf::wlr_randr::head_t *vhead = nullptr;
++                  for (const auto &h : state.heads) {
++                    if (h.name == live_connector) {
++                      vhead = &h;
++                    }
++                    else if (h.enabled && !phys) {
++                      phys = &h;
++                    }
++                  }
++                  if (!phys) {
++                    // Exclusive / headless mode: keep virtual display anchored at (0, 0).
++                    px = 0;
++                    py = 0;
++                  }
++                  else if (side == "left" || side == "right" || side == "top" || side == "bottom") {
++                    const auto [pw, ph] = logical_dims(*phys, 0.0, "");
++                    int vw = 1920;
++                    int vh = 1080;
++                    if (vhead) {
++                      std::tie(vw, vh) = logical_dims(*vhead, sc, tr);
++                    }
++                    if (side == "right") { px = phys->x + pw; py = phys->y; }
++                    else if (side == "left") { px = phys->x - vw; py = phys->y; }
++                    else if (side == "top") { px = phys->x; py = phys->y - vh; }
++                    else if (side == "bottom") { px = phys->x; py = phys->y + ph; }
++                  }
++
++                  std::string pos_args = "--output '" + live_connector + "' --pos=" + std::to_string(px) + "," + std::to_string(py);
++                  if (sc > 0.0) {
++                    pos_args += " --scale " + format_scale(sc);
++                  }
++                  if (!tr.empty()) {
++                    pos_args += " --transform " + tr;
++                  }
++                  const auto pos_res = platf::wlr_randr::run(pos_args, platf::wlr_randr::kChangeTimeout);
++                  if (pos_res.exit_code == 0) {
++                    BOOST_LOG(info) << "vdd: applied saved virtual display layout ("sv << pos_args << ')';
++                  }
++                  else {
++                    BOOST_LOG(debug) << "vdd: could not apply saved layout via wlr-randr: "sv << pos_res.output;
++                  }
++                }
++              }
++            }
++            catch (...) {
++            }
++          }
++        }
++      }
++    }
++
++    BOOST_LOG(info) << "vdd: virtual display is live on "sv << live_card << '-' << live_connector;
+     return true;
+   }
+ 

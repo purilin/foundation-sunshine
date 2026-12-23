@@ -126,6 +126,7 @@ let
       ./patches/cuda-cstdint.patch
       ./patches/nvenc-linux-version-check.patch
       ./patches/linux-web-dir-env.patch
+      ./patches/linux-display-layout-api.patch
     ];
 
     postPatch = ''

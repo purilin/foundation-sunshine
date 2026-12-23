@@ -1,5 +1,5 @@
 diff --git a/src_assets/common/assets/web/configs/tabs/Display.vue b/src_assets/common/assets/web/configs/tabs/Display.vue
-index 360b798..c5674c4 100644
+index 360b798..e86204f 100644
 --- a/src_assets/common/assets/web/configs/tabs/Display.vue
 +++ b/src_assets/common/assets/web/configs/tabs/Display.vue
 @@ -2,6 +2,7 @@
@@ -10,7 +10,7 @@ index 360b798..c5674c4 100644
  import CfgSub from '../../components/cfg/CfgSub.vue'
  import DisplayOutput from './display/DisplayOutput.vue'
  import DisplayModes from './display/DisplayModes.vue'
-@@ -28,20 +29,26 @@ useApplyNow()
+@@ -28,19 +29,25 @@ useApplyNow()
      <DisplayModes :config="config" :resolutions="resolutions" :fps="fps" />
    </CfgSub>
  
@@ -41,7 +41,6 @@ index 360b798..c5674c4 100644
      <DisplayVirtual :config="config" :platform="platform" />
    </CfgSub>
  
-   <CfgSub id="advanced" :title="$t('shell.display_advanced')">
 diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayAdvanced.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayAdvanced.vue
 index 11de569..e8a5470 100644
 --- a/src_assets/common/assets/web/configs/tabs/display/DisplayAdvanced.vue
@@ -55,6 +54,677 @@ index 11de569..e8a5470 100644
      <MGroup>
        <NvidiaVsyncCard :config="config" :platform="platform" />
      </MGroup>
+diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
+index 29de129..d20b963 100644
+--- a/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
++++ b/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
+@@ -39,7 +39,7 @@ const targetName = computed(() => modeTarget.value?.name || (chosen.value === 'a
+ const sizeOf = (id) => (id === chosen.value && modeModel.value.resolution ? modeModel.value.resolution : '')
+ const cards = computed(() => [
+   { id: 'auto', kind: 'auto', title: x.value.display.auto, text: x.value.display.autoText, size: sizeOf('auto') },
+-  ...(windows.value ? [{ id: 'virtual', kind: 'virtual', title: x.value.display.virtual, text: store.summary.value.active === null ? '' : store.summary.value.active ? x.value.display.virtualOn : x.value.display.virtualOff, size: sizeOf('virtual') }] : []),
++  { id: 'virtual', kind: 'virtual', title: x.value.display.virtual, text: store.summary.value.active === null ? '' : store.summary.value.active ? x.value.display.virtualOn : x.value.display.virtualOff, size: sizeOf('virtual') },
+   ...physical.value.map((d) => ({ id: d.id, kind: 'physical', title: d.name, text: d.gdi.replace(/^\\\\\.\\/, ''), primary: d.primary, size: sizeOf(d.id) })),
+ ])
+ 
+@@ -99,28 +99,23 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+ 
+ <template>
+   <MSection :title="x.sections.output.target">
+-    <template v-if="windows">
+-      <MDisplayCards v-model="chosen" data-cfg="output_name" :label="$t('config.output_name_windows')" :items="cards" :primary-label="x.display.primary" />
+-      <MFooter v-if="!physical.length">{{ x.display.noneFound }}</MFooter>
+-    </template>
+-    <MGroup v-else>
+-      <CfgField :config="config" k="output_name" label="config.output_name_unix" help="config.output_name_desc_unix" placeholder="0" />
+-    </MGroup>
++    <MDisplayCards v-model="chosen" data-cfg="output_name" :label="$t(windows ? 'config.output_name_windows' : 'config.output_name_unix')" :items="cards" :primary-label="x.display.primary" />
++    <MFooter v-if="windows && !physical.length">{{ x.display.noneFound }}</MFooter>
+   </MSection>
+ 
+-  <MSection v-if="windows" :title="x.sections.output.prep" :description="prepRestore">
++  <MSection :title="x.sections.output.prep" :description="prepRestore">
+     <MPrepSeg v-model="prepModel" data-cfg="display_device_prep" :label="$tp('config.display_device_prep')" :options="prepOptions" />
+     <MFooter v-if="prepEffect && !(privacyEnabled && screenoffReady)">{{ t('config.prep_effect_prefix', { effect: prepEffect }) }}</MFooter>
+     <MGroup>
+       <CfgSwitch :config="config" k="stop_on_last_video_session" :on="true" :off="false" def="false" icon="logout" />
+       <CfgSwitch v-if="String(config?.stop_on_last_video_session ?? 'false') === 'true'" :config="config" k="stop_and_terminate_on_last_video_session" :on="true" :off="false" def="false" />
+     </MGroup>
+-    <MGroup>
++    <MGroup v-if="windows">
+       <CfgSwitch :config="config" k="vdd_privacy_screen" def="disabled" icon="visibility_off" />
+       <MChoiceItem :model-value="posterPath" data-cfg="vdd_privacy_image" :title="$t('config.vdd_privacy_image')" :options="posterOptions" :cancel-label="$t('_common.cancel')" @update:model-value="selectPoster" />
+       <MValueDialog v-model="customPath" v-model:open="pathDialog" redact="path" :title="$t('config.vdd_privacy_custom')" :help="$t('config.vdd_privacy_path_help')" placeholder="C:\Pictures\poster.jpg" :browse="browsePoster" :browse-label="$t('_common.browse')" :ok-label="$t('_common.ok')" :cancel-label="$t('_common.cancel')" />
+     </MGroup>
+-    <MGroup>
++    <MGroup v-if="windows">
+       <MItem :icon="privacyEnabled ? 'wallpaper' : 'dark_mode'" wrap :title="privacyEnabled ? t('config.vdd_privacy_setup') : t('config.screenoff_card_title')" :text="screenoffReady ? t('config.screenoff_status_ready') : t('config.screenoff_status_todo')">
+         <template #trail>
+           <MInfo v-if="privacyEnabled" :text="t('config.vdd_privacy_screen_desc')" />
+@@ -141,7 +136,7 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+     </MGroup>
+   </MSection>
+ 
+-  <MSection v-if="windows" :title="x.sections.output.headless">
++  <MSection :title="x.sections.output.headless">
+     <MGroup>
+       <MSwitchItem v-model="headless" data-cfg="vdd_headless_create" icon="desktop_access_disabled" :title="$t('config.vdd_headless_create')" :text="x.headless.text" :disabled="!store.canSaveProtected || !!store.busy.vdd_headless_create" />
+     </MGroup>
+@@ -159,6 +154,11 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+       <MItem v-if="!physical.length" icon="monitor" :title="x.display.noneFound" plain />
+     </MGroup>
+   </MExpander>
++  <MExpander v-else v-model:open="open" :title="x.sections.output.advanced">
++    <MGroup>
++      <CfgField :config="config" k="output_name" label="config.output_name_unix" help="config.output_name_desc_unix" placeholder="0" />
++    </MGroup>
++  </MExpander>
+ 
+   <MSnackbar v-model="screenoffSnack" :message="privacyEnabled ? t('config.vdd_privacy_applied') : t('config.screenoff_applied')" />
+ </template>
+diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
+index 780ea6c..bccb5c3 100644
+--- a/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
++++ b/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
+@@ -1,56 +1,583 @@
+ <script setup>
+-import { computed, onMounted, ref } from 'vue'
++import { computed, onMounted, onUnmounted, ref } from 'vue'
+ import { useI18n } from 'vue-i18n'
+-import { MGroup, MItem, MSection, MSwitchItem, MVddDevice, displayTreeTexts, vddOn } from 'foundation-ui/vue'
++import { MBanner, MButton, MGroup, MItem, MSection, MSwitchItem, MVddDevice, displayTreeTexts, vddOn } from 'foundation-ui/vue'
+ import { settingsHash } from 'foundation-ui/settings/index.js'
+ import CfgSwitch from '../../../components/cfg/CfgSwitch.vue'
+ import { useVddSettings } from '../../../composables/useVddSettings.js'
+ import { useVddStatus } from '../../../composables/useVddStatus.js'
+ import { writeTrayVddAction } from '../../../composables/trayVddAction.js'
++import { apiJson } from '../../../utils/apiFetch.js'
+ 
+ // 基地虚拟显示器: the device card (the driver, whether the display exists, keep enabled) and the way to the settings that belong to it. Nothing here is a second copy of a setting: headless is
+ // the same switch as on 显示器, and the modes, the calibration and the scaling are links.
+-const props = defineProps({ config: { type: Object, required: true }, platform: { type: String, default: 'windows' } })
++const props = defineProps({ config: { type: Object, required: true }, platform: { type: String, default: '' } })
+ const { locale } = useI18n()
+ const x = computed(() => displayTreeTexts(locale.value))
+ const store = useVddSettings()
+ const status = useVddStatus()
+ const busy = ref(false)
++const VDD_OUTPUT = 'ZakoHDR'
++
+ const state = computed(() => {
+-  if (status.vddStatusLoading.value && status.vddStatus.value.state === 'unknown') return 'checking'
+-  const s = status.vddStatus.value.state
+-  if (s === 'degraded') return 'degraded'
+-  if (status.vddReady.value) return 'ready'
+-  return s === 'unknown' ? 'unknown' : 'missing'
++  const s = status.vddStatus.value
++  if (s.loading && !s.status_text) return 'checking'
++  if (s.driver_installed === false) return 'missing'
++  return store.summary.value.active ? 'active' : 'off'
+ })
+ const keep = computed({ get: () => vddOn(store.config.value?.vdd_keep_enabled), set: (value) => store.set({ vdd_keep_enabled: value }) })
+ const headless = computed({ get: () => vddOn(store.config.value?.vdd_headless_create), set: (value) => store.set({ vdd_headless_create: value }) })
++const autoCreateOnConnect = computed({
++  get: () => props.config?.output_name === VDD_OUTPUT,
++  set: (enabled) => {
++    if (enabled) {
++      props.config.output_name = VDD_OUTPUT
++      if (!props.config.resolution_change || props.config.resolution_change === 'disabled') {
++        props.config.resolution_change = 'automatic'
++      }
++      if (!props.config.refresh_rate_change || props.config.refresh_rate_change === 'disabled') {
++        props.config.refresh_rate_change = 'automatic'
++      }
++    }
++    else if (props.config?.output_name === VDD_OUTPUT) {
++      props.config.output_name = ''
++    }
++  },
++})
++
+ async function act(action) {
+   busy.value = true
+-  try { await writeTrayVddAction(action); await store.refresh() } catch { /* the store keeps the host's refusal */ } finally { busy.value = false }
++  try { await writeTrayVddAction(action); await store.refresh(); await loadLayout() } catch { /* the store keeps the host's refusal */ } finally { busy.value = false }
+ }
+ async function install() { try { busy.value = true; await status.installVdd() } catch { /* the composable keeps the error */ } finally { busy.value = false; await store.refresh() } }
+-onMounted(() => { status.refreshVddStatus(); store.refresh() })
++
++// --- Linux Wayland monitor layout editor (position, scale, transform) ---
++const isLinux = computed(() => props.platform !== 'windows')
++const canvasEl = ref(null)
++const canvasWidth = ref(540)
++let resizeObserver = null
++
++const layoutLoading = ref(false)
++const layoutApplying = ref(false)
++const layoutBackend = ref('unknown')
++const layoutMessage = ref('')
++const layoutError = ref('')
++const layoutOutputs = ref([])
++const selectedName = ref('')
++const vddSide = ref('right')
++const scalePresets = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
++const transformPresets = [
++  { value: 'normal', label: '0°' },
++  { value: '90', label: '90°' },
++  { value: '180', label: '180°' },
++  { value: '270', label: '270°' },
++]
++
++function safeNum(v, fallback = 0) {
++  const n = Number(v)
++  return Number.isFinite(n) ? n : fallback
++}
++
++function safeScale(v) {
++  const n = Number(v)
++  if (!Number.isFinite(n)) return 1
++  return Math.min(4, Math.max(0.5, Math.round(n * 100) / 100))
++}
++
++function logicalSize(o) {
++  const sc = safeScale(o.scale)
++  const rot = o.transform === '90' || o.transform === '270'
++  const w = Math.round((rot ? (o.height || 1080) : (o.width || 1920)) / sc)
++  const h = Math.round((rot ? (o.width || 1920) : (o.height || 1080)) / sc)
++  return { w: Math.max(w, 320), h: Math.max(h, 240) }
++}
++
++const activeOutputs = computed(() => layoutOutputs.value.filter((o) => o.enabled || o.is_preview))
++const selectedOutput = computed(() => activeOutputs.value.find((o) => o.name === selectedName.value) || activeOutputs.value.find((o) => o.is_virtual) || activeOutputs.value[0] || null)
++
++const selectedX = computed({
++  get: () => selectedOutput.value ? safeNum(selectedOutput.value.x, 0) : 0,
++  set: (v) => {
++    if (!selectedOutput.value) return
++    selectedOutput.value.x = Math.round(safeNum(v, 0))
++    if (selectedOutput.value.is_virtual) vddSide.value = 'custom'
++  },
++})
++
++const selectedY = computed({
++  get: () => selectedOutput.value ? safeNum(selectedOutput.value.y, 0) : 0,
++  set: (v) => {
++    if (!selectedOutput.value) return
++    selectedOutput.value.y = Math.round(safeNum(v, 0))
++    if (selectedOutput.value.is_virtual) vddSide.value = 'custom'
++  },
++})
++
++const selectedScale = computed({
++  get: () => selectedOutput.value ? safeScale(selectedOutput.value.scale) : 1,
++  set: (v) => {
++    if (!selectedOutput.value) return
++    if (v === '' || v === null || v === undefined) return
++    selectedOutput.value.scale = safeScale(v)
++  },
++})
++
++function computeCanvasMeta(items, viewW) {
++  if (!items.length) return { minX: 0, minY: 0, scale: 0.08, padX: 40, padY: 30 }
++  let minX = Infinity, minY = Infinity, maxX = -Infinity, maxY = -Infinity
++  for (const o of items) {
++    const ox = safeNum(o.x, 0)
++    const oy = safeNum(o.y, 0)
++    const { w, h } = logicalSize(o)
++    minX = Math.min(minX, ox)
++    minY = Math.min(minY, oy)
++    maxX = Math.max(maxX, ox + w)
++    maxY = Math.max(maxY, oy + h)
++  }
++  const spanW = Math.max(maxX - minX, 1600)
++  const spanH = Math.max(maxY - minY, 900)
++  const usableW = Math.max(viewW, 280)
++  const viewH = 240
++  const scale = Math.min((usableW - 64) / spanW, (viewH - 56) / spanH, 0.14)
++  const padX = (usableW - spanW * scale) / 2
++  const padY = (viewH - spanH * scale) / 2
++  return { minX, minY, scale, padX, padY }
++}
++
++const dragState = ref(null)
++const canvasMeta = computed(() => {
++  if (dragState.value?.frozenMeta) return dragState.value.frozenMeta
++  return computeCanvasMeta(activeOutputs.value, canvasWidth.value)
++})
++
++function boxStyle(o) {
++  const m = canvasMeta.value
++  const ox = safeNum(o.x, 0)
++  const oy = safeNum(o.y, 0)
++  const { w, h } = logicalSize(o)
++  return {
++    left: `${Math.round(m.padX + (ox - m.minX) * m.scale)}px`,
++    top: `${Math.round(m.padY + (oy - m.minY) * m.scale)}px`,
++    width: `${Math.max(Math.round(w * m.scale), 56)}px`,
++    height: `${Math.max(Math.round(h * m.scale), 38)}px`,
++  }
++}
++
++function cleanupDragListeners() {
++  window.removeEventListener('pointermove', onPointerMove)
++  window.removeEventListener('pointerup', onPointerUp)
++  window.removeEventListener('pointercancel', onPointerUp)
++}
++
++function onPointerDown(e, output) {
++  cleanupDragListeners()
++  selectedName.value = output.name
++  const frozenMeta = computeCanvasMeta(activeOutputs.value, canvasWidth.value)
++  dragState.value = {
++    name: output.name,
++    pointerId: e.pointerId,
++    startClientX: e.clientX,
++    startClientY: e.clientY,
++    origX: safeNum(output.x, 0),
++    origY: safeNum(output.y, 0),
++    frozenMeta,
++  }
++  try { e.currentTarget?.setPointerCapture?.(e.pointerId) } catch { /* ignore */ }
++  window.addEventListener('pointermove', onPointerMove)
++  window.addEventListener('pointerup', onPointerUp)
++  window.addEventListener('pointercancel', onPointerUp)
++}
++
++function snapPosition(target, rawX, rawY) {
++  const others = activeOutputs.value.filter((o) => o.name !== target.name)
++  if (!others.length) return { x: Math.round(rawX), y: Math.round(rawY) }
++  const { w: tw, h: th } = logicalSize(target)
++  let x = Math.round(rawX)
++  let y = Math.round(rawY)
++  const thresh = 140
++  for (const o of others) {
++    const ox = safeNum(o.x, 0)
++    const oy = safeNum(o.y, 0)
++    const { w: ow, h: oh } = logicalSize(o)
++    if (Math.abs(x - (ox + ow)) < thresh) x = ox + ow
++    else if (Math.abs((x + tw) - ox) < thresh) x = ox - tw
++    else if (Math.abs(x - ox) < thresh) x = ox
++    if (Math.abs(y - (oy + oh)) < thresh) y = oy + oh
++    else if (Math.abs((y + th) - oy) < thresh) y = oy - th
++    else if (Math.abs(y - oy) < thresh) y = oy
++  }
++  return { x, y }
++}
++
++function onPointerMove(e) {
++  const ds = dragState.value
++  if (!ds || e.pointerId !== ds.pointerId) return
++  const target = layoutOutputs.value.find((o) => o.name === ds.name)
++  if (!target) return
++  const dx = (e.clientX - ds.startClientX) / ds.frozenMeta.scale
++  const dy = (e.clientY - ds.startClientY) / ds.frozenMeta.scale
++  const snapped = snapPosition(target, ds.origX + dx, ds.origY + dy)
++  target.x = snapped.x
++  target.y = snapped.y
++  if (target.is_virtual) vddSide.value = 'custom'
++}
++
++function onPointerUp(e) {
++  if (e && dragState.value && e.pointerId !== dragState.value.pointerId) return
++  dragState.value = null
++  cleanupDragListeners()
++}
++
++function quickAlign(side) {
++  const vdd = activeOutputs.value.find((o) => o.is_virtual)
++  if (!vdd) return
++  const phys = activeOutputs.value.find((o) => !o.is_virtual)
++  if (!phys) {
++    vdd.x = 0
++    vdd.y = 0
++    vddSide.value = side
++    selectedName.value = vdd.name
++    return
++  }
++  const px = safeNum(phys.x, 0)
++  const py = safeNum(phys.y, 0)
++  const { w: pw, h: ph } = logicalSize(phys)
++  const { w: vw, h: vh } = logicalSize(vdd)
++  if (side === 'right') { vdd.x = px + pw; vdd.y = py }
++  else if (side === 'left') { vdd.x = px - vw; vdd.y = py }
++  else if (side === 'top') { vdd.x = px; vdd.y = py - vh }
++  else if (side === 'bottom') { vdd.x = px; vdd.y = py + ph }
++  vddSide.value = side
++  selectedName.value = vdd.name
++}
++
++async function loadLayout(clearNotice = false) {
++  if (!isLinux.value) return
++  layoutLoading.value = true
++  layoutError.value = ''
++  if (clearNotice) layoutMessage.value = ''
++  try {
++    const res = await apiJson('/api/display/layout')
++    layoutBackend.value = res?.backend || 'unavailable'
++    const saved = res?.saved_vdd_position || null
++    const list = (res?.outputs || []).map((o) => ({
++      ...o,
++      x: safeNum(o.x, 0),
++      y: safeNum(o.y, 0),
++      scale: safeScale(o.scale),
++      transform: o.transform || 'normal',
++      is_preview: false,
++    }))
++    const hasVirtual = list.some((o) => o.is_virtual)
++    if (!hasVirtual) {
++      const phys = list.find((o) => o.enabled) || list[0]
++      const pw = phys ? logicalSize(phys).w : 1920
++      const px = phys ? safeNum(phys.x, 0) : 0
++      const py = phys ? safeNum(phys.y, 0) : 0
++      list.push({
++        name: '__vdd_preview__',
++        description: 'Virtual Display (preview)',
++        enabled: true,
++        x: saved ? safeNum(saved.x, px + pw) : px + pw,
++        y: saved ? safeNum(saved.y, py) : py,
++        width: 1920,
++        height: 1080,
++        refresh: 60,
++        scale: saved?.scale ? safeScale(saved.scale) : 1,
++        transform: saved?.transform || 'normal',
++        is_virtual: true,
++        is_preview: true,
++      })
++    }
++    if (saved?.side) vddSide.value = saved.side
++    layoutOutputs.value = list
++    const stillExists = list.some((o) => o.name === selectedName.value)
++    if (!stillExists) {
++      const vddItem = list.find((o) => o.is_virtual)
++      selectedName.value = vddItem ? vddItem.name : (list[0]?.name || '')
++    }
++  }
++  catch (err) {
++    layoutError.value = String(err?.message || err || '读取显示布局失败')
++  }
++  finally {
++    layoutLoading.value = false
++  }
++}
++
++async function applyLayout() {
++  layoutApplying.value = true
++  layoutError.value = ''
++  layoutMessage.value = ''
++  try {
++    const vdd = activeOutputs.value.find((o) => o.is_virtual)
++    const realOutputs = activeOutputs.value
++      .filter((o) => !o.is_preview)
++      .map((o) => ({
++        name: o.name,
++        x: Math.round(safeNum(o.x, 0)),
++        y: Math.round(safeNum(o.y, 0)),
++        scale: safeScale(o.scale),
++        transform: o.transform || 'normal',
++      }))
++    const payload = { outputs: realOutputs }
++    if (vdd) {
++      payload.vdd_position = {
++        x: Math.round(safeNum(vdd.x, 0)),
++        y: Math.round(safeNum(vdd.y, 0)),
++        side: vddSide.value || 'custom',
++        scale: safeScale(vdd.scale),
++        transform: vdd.transform || 'normal',
++      }
++    }
++    const res = await apiJson('/api/display/layout', { method: 'POST', body: payload })
++    if (res?.status) {
++      layoutMessage.value = res.applied
++        ? '已应用布局并记住虚拟屏位置、缩放与方向'
++        : '已记住虚拟屏位置、缩放与方向，下次客户端连接创建虚拟屏时自动生效'
++      await loadLayout(false)
++    }
++    else {
++      layoutError.value = res?.error || '应用布局失败'
++    }
++  }
++  catch (err) {
++    layoutError.value = String(err?.message || err || '应用布局失败')
++  }
++  finally {
++    layoutApplying.value = false
++  }
++}
++
++onMounted(() => {
++  status.refreshVddStatus()
++  store.refresh()
++  loadLayout(true)
++  if (typeof ResizeObserver !== 'undefined' && canvasEl.value) {
++    canvasWidth.value = canvasEl.value.clientWidth || 540
++    resizeObserver = new ResizeObserver((entries) => {
++      const w = entries[0]?.contentRect?.width
++      if (w && w > 0) canvasWidth.value = w
++    })
++    resizeObserver.observe(canvasEl.value)
++  }
++})
++onUnmounted(() => {
++  onPointerUp()
++  resizeObserver?.disconnect()
++})
+ const go = (sub) => { window.location.hash = settingsHash({ tab: 'display', sub }) }
+ </script>
+ 
+ <template>
+   <MSection :title="x.sections.virtual.device">
+     <MVddDevice
+-      v-model:keep="keep" data-cfg="vdd_keep_enabled" :label="$t('config.vdd_keep_enabled')" :state="state" :installed-version="status.vddStatus.value.installed_version || ''" :bundled-version="status.vddStatus.value.bundled_version || ''"
+-      :active="store.summary.value.active" :busy="busy" :can-install="status.canManageVdd.value" :can-keep="store.canSaveProtected" :keep-busy="!!store.busy.vdd_keep_enabled"
++      v-model:keep="keep" :state="state" :busy="busy" :keep-busy="!!store.busy.vdd_keep_enabled" :keep-disabled="!store.canSaveProtected"
+       :status-text="status.vddStatus.value.status_text" :locale="locale" @install="install" @recheck="status.refreshVddStatus" @create="act('vdd_create')" @close="act('vdd_destroy')"
+     />
+     <MGroup>
++      <MSwitchItem
++        v-model="autoCreateOnConnect"
++        icon="cast_connected"
++        title="客户端连接时自动创建虚拟显示器"
++        text="开启后将自动按客户端请求的分辨率与刷新率创建虚拟屏，断开时自动清理"
++      />
+       <MSwitchItem v-model="headless" icon="desktop_access_disabled" :title="x.device.headless" :disabled="!store.canSaveProtected || !!store.busy.vdd_headless_create" />
+       <CfgSwitch :config="config" k="vdd_reuse" def="disabled" />
+     </MGroup>
+   </MSection>
++
++  <MSection v-if="isLinux" title="虚拟显示器位置、缩放与方向" description="拖动屏幕块排列相对位置（支持边缘磁吸），并调整缩放与旋转；保存后下次客户端连接自动套用">
++    <div class="vdd-layout-card">
++      <div ref="canvasEl" class="vdd-canvas">
++        <div
++          v-for="o in activeOutputs"
++          :key="o.name"
++          class="vdd-monitor"
++          :class="{ 'is-virtual': o.is_virtual, 'is-selected': selectedOutput && selectedOutput.name === o.name, 'is-preview': o.is_preview }"
++          :style="boxStyle(o)"
++          @pointerdown.prevent="onPointerDown($event, o)"
++        >
++          <div class="vdd-monitor__name">{{ o.is_virtual ? (o.is_preview ? '虚拟屏（预览）' : `${o.name} · 虚拟屏`) : o.name }}</div>
++          <div class="vdd-monitor__meta">{{ o.width }}×{{ o.height }} · {{ safeScale(o.scale) }}x</div>
++          <div class="vdd-monitor__pos">{{ safeNum(o.x, 0) }}, {{ safeNum(o.y, 0) }}</div>
++        </div>
++      </div>
++
++      <div class="vdd-toolbar">
++        <span class="vdd-label">快速对齐虚拟屏：</span>
++        <MButton size="sm" variant="tonal" @click="quickAlign('left')">左侧</MButton>
++        <MButton size="sm" variant="tonal" @click="quickAlign('right')">右侧</MButton>
++        <MButton size="sm" variant="tonal" @click="quickAlign('top')">上方</MButton>
++        <MButton size="sm" variant="tonal" @click="quickAlign('bottom')">下方</MButton>
++      </div>
++
++      <div v-if="selectedOutput" class="vdd-controls">
++        <div class="vdd-control-row">
++          <span class="vdd-label">当前选中：<strong>{{ selectedOutput.is_preview ? '虚拟屏（预览）' : selectedOutput.name }}</strong></span>
++          <label class="vdd-num">X <input v-model.number="selectedX" type="number" step="10" /></label>
++          <label class="vdd-num">Y <input v-model.number="selectedY" type="number" step="10" /></label>
++        </div>
++
++        <div class="vdd-control-row">
++          <span class="vdd-label">缩放（Scale）：</span>
++          <button
++            v-for="sp in scalePresets"
++            :key="sp"
++            type="button"
++            class="vdd-chip"
++            :class="{ active: Math.abs(selectedScale - sp) < 0.01 }"
++            @click="selectedScale = sp"
++          >{{ sp }}x</button>
++          <input v-model.number="selectedScale" class="vdd-scale-input" type="number" min="0.5" max="4" step="0.05" />
++        </div>
++
++        <div class="vdd-control-row">
++          <span class="vdd-label">方向（旋转）：</span>
++          <button
++            v-for="tp in transformPresets"
++            :key="tp.value"
++            type="button"
++            class="vdd-chip"
++            :class="{ active: (selectedOutput.transform || 'normal') === tp.value }"
++            @click="selectedOutput.transform = tp.value"
++          >{{ tp.label }}</button>
++        </div>
++      </div>
++
++      <div class="vdd-actions">
++        <MButton size="sm" variant="filled" :disabled="layoutApplying" @click="applyLayout">{{ layoutApplying ? '应用中...' : '应用并保存布局' }}</MButton>
++        <MButton size="sm" variant="tonal" :disabled="layoutLoading" @click="loadLayout(true)">刷新当前屏幕</MButton>
++      </div>
++
++      <MBanner v-if="layoutMessage" tone="info" icon="check_circle">{{ layoutMessage }}</MBanner>
++      <MBanner v-if="layoutError" tone="warn" icon="warning">{{ layoutError }}</MBanner>
++      <MBanner v-if="layoutBackend === 'unavailable'" tone="info" icon="info">
++        未检测到 wlr-randr 实时输出（保存的配置仍会在下次客户端连接创建虚拟屏时自动生效）。
++      </MBanner>
++    </div>
++  </MSection>
++
+   <MSection :title="x.sections.virtual.links">
+     <MGroup>
+-      <MItem action icon="aspect_ratio" :title="x.device.links.modes" @click="go('modes')" />
+-      <MItem action icon="hdr_on" :title="x.device.links.calibration" @click="go('hdr')" />
+-      <MItem action icon="format_size" :title="x.device.links.scaling" @click="go('output')" />
++      <MItem icon="aspect_ratio" :title="x.device.links.modes" :text="x.device.links.modesText" clickable @click="go('modes')" />
++      <MItem icon="brightness_6" :title="x.device.links.calibration" :text="x.device.links.calibrationText" clickable @click="go('hdr')" />
++      <MItem icon="zoom_out_map" :title="x.device.links.scaling" :text="x.device.links.scalingText" clickable @click="go('output')" />
+     </MGroup>
+   </MSection>
+ </template>
++
++<style scoped>
++.vdd-layout-card {
++  display: flex;
++  flex-direction: column;
++  gap: 12px;
++  padding: 16px;
++  border-radius: 16px;
++  background: var(--md-sys-color-surface-container, var(--m-surface-container, rgba(128, 128, 128, 0.08)));
++  border: 1px solid var(--md-sys-color-outline-variant, var(--m-outline-variant, rgba(128, 128, 128, 0.24)));
++  color: var(--md-sys-color-on-surface, inherit);
++}
++.vdd-canvas {
++  position: relative;
++  width: 100%;
++  height: 240px;
++  border-radius: 12px;
++  background:
++    radial-gradient(circle, color-mix(in srgb, var(--md-sys-color-on-surface, currentColor) 12%, transparent) 1px, transparent 1px) 0 0 / 20px 20px,
++    var(--md-sys-color-surface-container-low, var(--m-surface-container-low, rgba(128, 128, 128, 0.06)));
++  border: 1px solid var(--md-sys-color-outline-variant, var(--m-outline-variant, rgba(128, 128, 128, 0.24)));
++  overflow: hidden;
++  user-select: none;
++  touch-action: none;
++}
++.vdd-monitor {
++  position: absolute;
++  box-sizing: border-box;
++  border-radius: 10px;
++  padding: 6px 8px;
++  display: flex;
++  flex-direction: column;
++  justify-content: center;
++  align-items: center;
++  text-align: center;
++  cursor: grab;
++  background: var(--md-sys-color-surface-container-high, var(--m-surface-container-high, rgba(128, 128, 128, 0.16)));
++  border: 2px solid var(--md-sys-color-outline, var(--m-outline, rgba(128, 128, 128, 0.45)));
++  color: var(--md-sys-color-on-surface, inherit);
++  transition: box-shadow 0.15s ease, border-color 0.15s ease;
++}
++.vdd-monitor:active {
++  cursor: grabbing;
++}
++.vdd-monitor.is-virtual {
++  background: var(--md-sys-color-primary-container, rgba(66, 165, 245, 0.22));
++  border-color: var(--md-sys-color-primary, #42a5f5);
++  color: var(--md-sys-color-on-primary-container, inherit);
++}
++.vdd-monitor.is-preview {
++  border-style: dashed;
++}
++.vdd-monitor.is-selected {
++  box-shadow: 0 0 0 3px color-mix(in srgb, var(--md-sys-color-primary, #42a5f5) 35%, transparent);
++}
++.vdd-monitor__name {
++  font-size: 12px;
++  font-weight: 600;
++  line-height: 1.2;
++}
++.vdd-monitor__meta,
++.vdd-monitor__pos {
++  font-size: 11px;
++  opacity: 0.78;
++  line-height: 1.2;
++}
++.vdd-toolbar,
++.vdd-control-row,
++.vdd-actions {
++  display: flex;
++  flex-wrap: wrap;
++  align-items: center;
++  gap: 8px;
++}
++.vdd-controls {
++  display: flex;
++  flex-direction: column;
++  gap: 10px;
++}
++.vdd-label {
++  font-size: 13px;
++  color: var(--md-sys-color-on-surface-variant, inherit);
++}
++.vdd-num {
++  display: inline-flex;
++  align-items: center;
++  gap: 4px;
++  font-size: 13px;
++}
++.vdd-num input,
++.vdd-scale-input {
++  width: 76px;
++  padding: 4px 8px;
++  border-radius: 8px;
++  border: 1px solid var(--md-sys-color-outline-variant, rgba(128, 128, 128, 0.35));
++  background: var(--md-sys-color-surface, transparent);
++  color: var(--md-sys-color-on-surface, inherit);
++  font-size: 13px;
++}
++.vdd-chip {
++  padding: 4px 10px;
++  border-radius: 999px;
++  border: 1px solid var(--md-sys-color-outline-variant, rgba(128, 128, 128, 0.35));
++  background: transparent;
++  color: var(--md-sys-color-on-surface, inherit);
++  font-size: 12px;
++  cursor: pointer;
++}
++.vdd-chip.active {
++  background: var(--md-sys-color-secondary-container, var(--md-sys-color-primary-container, rgba(66, 165, 245, 0.25)));
++  border-color: var(--md-sys-color-primary, #42a5f5);
++  color: var(--md-sys-color-on-secondary-container, var(--md-sys-color-on-primary-container, inherit));
++  font-weight: 600;
++}
++</style>
 diff --git a/src_assets/common/assets/web/views/WebShell.vue b/src_assets/common/assets/web/views/WebShell.vue
 index 007e9f7..684d682 100644
 --- a/src_assets/common/assets/web/views/WebShell.vue
