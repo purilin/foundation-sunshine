@@ -326,6 +326,7 @@ stdenvNoCC.mkDerivation {
       if [ -d "${unwrapped}/$dir" ]; then
         mkdir -p "$out/$dir"
         cp -rs --no-preserve=mode "${unwrapped}/$dir/." "$out/$dir/"
+        chmod -R u+w "$out/$dir"
       fi
     done
 
