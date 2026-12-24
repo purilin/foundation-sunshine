@@ -14,7 +14,7 @@ let
     // lib.optionalAttrs (cfg.enableTray != (basePkg.enableTray or false)) {
       inherit (cfg) enableTray;
     };
-  pkg = if pkgOverrides != { } then basePkg.override pkgOverrides else basePkg;
+  pkg = if pkgOverrides != { } && (basePkg ? override) then basePkg.override pkgOverrides else basePkg;
   usingNvidia = lib.elem "nvidia" (config.services.xserver.videoDrivers or [ ]);
   hasPipeWire = config.services.pipewire.enable or false;
   hasPipeWirePulse = hasPipeWire && (config.services.pipewire.pulse.enable or false);
@@ -182,7 +182,9 @@ in
       ++ lib.optional (hasPipeWire && !hasPipeWirePulse && !hasPulseAudio)
         "services.foundation-sunshine: `services.pipewire.pulse.enable` is false; Foundation Sunshine uses libpulse for audio capture and virtual microphone. Enable `services.pipewire.pulse.enable = true`."
       ++ lib.optional (cfg.users == [ ])
-        "services.foundation-sunshine: `users` is empty; ensure your desktop user belongs to `uinput`, `input`, `video`, and `render` groups for virtual input and KMS capture.";
+        "services.foundation-sunshine: `users` is empty; ensure your desktop user belongs to `uinput`, `input`, `video`, and `render` groups for virtual input and KMS capture."
+      ++ lib.optional (cfg.enableTray && needsWrapper)
+        "services.foundation-sunshine: `enableTray = true` with `capSysAdmin` or `enableVirtualDisplay` executes the unwrapped ELF via `security.wrappers` (`AT_SECURE=1`), bypassing Qt6 wrapper environment variables; the tray icon may fail to load.";
 
     environment.systemPackages = [ pkg ] ++ lib.optional cfg.enableWebUILauncher cfg.webUILauncherPackage;
 
@@ -199,7 +201,7 @@ in
 
     # Virtual input (uinput) + DualSense/DualShock uhid udev rule.
     hardware.uinput.enable = true;
-    services.udev.packages = [ pkg ];
+    services.udev.packages = [ (pkg.unwrapped or pkg) ];
     services.udev.extraRules = ''
       KERNEL=="uhid", GROUP="input", MODE="0660", OPTIONS+="static_node=uhid", TAG+="uaccess"
     '';

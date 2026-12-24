@@ -344,10 +344,12 @@ stdenvNoCC.mkDerivation {
   '';
 
   postFixup = ''
-    makeWrapper "${unwrapped}/bin/sunshine" "$out/bin/sunshine" \
-      ${lib.optionalString enableTray ''"''${qtWrapperArgs[@]}" \''}
-      --prefix PATH : "${lib.makeBinPath [ wlr-randr xdg-utils ]}" \
+    wrapperArgs=(
+      --prefix PATH : "${lib.makeBinPath [ wlr-randr xdg-utils ]}"
       --set-default SUNSHINE_WEB_DIR "${ui}/build/assets/web/"
+    )
+    ${lib.optionalString enableTray ''wrapperArgs+=("''${qtWrapperArgs[@]}")''}
+    makeWrapper "${unwrapped}/bin/sunshine" "$out/bin/sunshine" "''${wrapperArgs[@]}"
   '';
 
   passthru = {
