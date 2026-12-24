@@ -317,10 +317,10 @@ index 29de129..44ec639 100644
    <MSnackbar v-model="screenoffSnack" :message="privacyEnabled ? t('config.vdd_privacy_applied') : t('config.screenoff_applied')" />
  </template>
 diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
-index 780ea6c..bccb5c3 100644
+index 780ea6c..d790fe8 100644
 --- a/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
 +++ b/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
-@@ -1,56 +1,583 @@
+@@ -1,56 +1,593 @@
  <script setup>
 -import { computed, onMounted, ref } from 'vue'
 +import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -396,6 +396,7 @@ index 780ea6c..bccb5c3 100644
 +const layoutMessage = ref('')
 +const layoutError = ref('')
 +const layoutOutputs = ref([])
++const vddDiag = ref(null)
 +const selectedName = ref('')
 +const vddSide = ref('right')
 +const scalePresets = [0.75, 1, 1.25, 1.5, 1.75, 2, 2.5, 3]
@@ -592,6 +593,7 @@ index 780ea6c..bccb5c3 100644
 +  try {
 +    const res = await apiJson('/api/display/layout')
 +    layoutBackend.value = res?.backend || 'unavailable'
++    vddDiag.value = res?.vdd_diagnostics || null
 +    const saved = res?.saved_vdd_position || null
 +    const list = (res?.outputs || []).map((o) => ({
 +      ...o,
@@ -787,6 +789,14 @@ index 780ea6c..bccb5c3 100644
 +
 +      <MBanner v-if="layoutMessage" tone="info" icon="check_circle">{{ layoutMessage }}</MBanner>
 +      <MBanner v-if="layoutError" tone="warn" icon="warning">{{ layoutError }}</MBanner>
++      <MBanner v-if="vddDiag && vddDiag.debugfs_accessible === false" tone="warn" icon="warning">
++        {{ vddDiag.debugfs_error === 'missing'
++          ? '未检测到 /sys/kernel/debug/dri（debugfs 未挂载），Linux 虚拟显示器暂无法注入 EDID。'
++          : '无法访问 /sys/kernel/debug/dri（权限不足或内核开启了 Secure Boot / Lockdown），Linux 虚拟显示器可能无法创建。' }}
++      </MBanner>
++      <MBanner v-else-if="vddDiag && !store.summary.value.active && Array.isArray(vddDiag.spare_connectors) && vddDiag.spare_connectors.length === 0" tone="warn" icon="warning">
++        显卡当前没有未接线的空闲 DP/HDMI 接口，Linux 虚拟显示器需要至少 1 个空闲物理输出口才能动态点亮。
++      </MBanner>
 +      <MBanner v-if="layoutBackend === 'unavailable'" tone="info" icon="info">
 +        未检测到 wlr-randr 实时输出（保存的配置仍会在下次客户端连接创建虚拟屏时自动生效）。
 +      </MBanner>

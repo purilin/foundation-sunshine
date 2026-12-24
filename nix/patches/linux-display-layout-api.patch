@@ -1,5 +1,5 @@
 diff --git a/src/confighttp/diagnostics.cpp b/src/confighttp/diagnostics.cpp
-index 542970a..9830e29 100644
+index 542970a..02d3982 100644
 --- a/src/confighttp/diagnostics.cpp
 +++ b/src/confighttp/diagnostics.cpp
 @@ -22,6 +22,15 @@
@@ -18,7 +18,101 @@ index 542970a..9830e29 100644
  #ifdef _WIN32
    #include "src/spatial_audio/mat_capture_process.h"
  #endif
-@@ -727,6 +736,397 @@ namespace confighttp::diagnostics {
+@@ -628,22 +637,82 @@ namespace confighttp::diagnostics {
+     }
+ #endif
+ 
++#if defined(__linux__)
++    nlohmann::json
++    collect_linux_vdd_diagnostics() {
++      bool debugfs_accessible = false;
++      std::string debugfs_error;
++      if (::access("/sys/kernel/debug/dri", R_OK | X_OK) == 0) {
++        debugfs_accessible = true;
++      }
++      else {
++        const int err = errno;
++        if (err == ENOENT) {
++          debugfs_error = "missing";
++        }
++        else if (err == EACCES || err == EPERM) {
++          debugfs_error = "permission_or_lockdown";
++        }
++        else {
++          debugfs_error = "unavailable";
++        }
++      }
++
++      nlohmann::json spare = nlohmann::json::array();
++      std::error_code ec;
++      const std::filesystem::path drm_dir { "/sys/class/drm" };
++      if (std::filesystem::is_directory(drm_dir, ec) && !ec) {
++        for (const auto &entry : std::filesystem::directory_iterator(drm_dir, ec)) {
++          if (ec) break;
++          const std::string fname = entry.path().filename().string();
++          const auto dash = fname.find('-');
++          if (fname.rfind("card", 0) != 0 || dash == std::string::npos || dash + 1 >= fname.size()) {
++            continue;
++          }
++          std::ifstream st_in { entry.path() / "status" };
++          std::string line;
++          if (st_in && std::getline(st_in, line)) {
++            while (!line.empty() && (line.back() == '\r' || line.back() == '\n' || line.back() == ' ')) {
++              line.pop_back();
++            }
++            if (line == "disconnected") {
++              spare.push_back(fname.substr(dash + 1));
++            }
++          }
++        }
++      }
++
++      return nlohmann::json {
++        { "debugfs_accessible", debugfs_accessible },
++        { "debugfs_error", debugfs_error },
++        { "spare_connectors", spare },
++      };
++    }
++#endif
++
+     void
+     getVddStatus(resp_https_t response, req_https_t request) {
+       if (!authenticate(response, request)) return;
+ 
+       const auto status = display_device::vdd_utils::get_vdd_status();
+-      send_response(response, nlohmann::json {
+-                                { "status", true },
+-                                { "state", status.state },
+-                                { "installed", status.installed },
+-                                { "running", status.running },
+-                                { "control_available", status.control_available },
+-                                { "monitor_active", status.monitor_active },
+-                                { "problem_code_valid", status.problem_code_valid },
+-                                { "problem_code", status.problem_code },
+-                                { "version_supported", false },
+-                              });
++      nlohmann::json out {
++        { "status", true },
++        { "state", status.state },
++        { "installed", status.installed },
++        { "running", status.running },
++        { "control_available", status.control_available },
++        { "monitor_active", status.monitor_active },
++        { "problem_code_valid", status.problem_code_valid },
++        { "problem_code", status.problem_code },
++        { "version_supported", false },
++      };
++#if defined(__linux__)
++      const auto diag = collect_linux_vdd_diagnostics();
++      out["debugfs_accessible"] = diag["debugfs_accessible"];
++      out["debugfs_error"] = diag["debugfs_error"];
++      out["spare_connectors"] = diag["spare_connectors"];
++#endif
++      send_response(response, out);
+     }
+ 
+ #ifdef _WIN32
+@@ -727,6 +796,398 @@ namespace confighttp::diagnostics {
        response->write(output.dump(), headers);
      }
  
@@ -256,6 +350,7 @@ index 542970a..9830e29 100644
 +        { "vdd_connector", vdd_connector },
 +        { "outputs", serialize_wlr_outputs(state, vdd_connector) },
 +        { "saved_vdd_position", load_saved_vdd_position() },
++        { "vdd_diagnostics", collect_linux_vdd_diagnostics() },
 +      });
 +    }
 +
@@ -416,7 +511,7 @@ index 542970a..9830e29 100644
    }  // namespace
  
    void
-@@ -743,6 +1143,10 @@ namespace confighttp::diagnostics {
+@@ -743,6 +1204,10 @@ namespace confighttp::diagnostics {
      // Virtual display status is cross-platform (the Linux backend reports
      // its own readiness); the Vulkan HDR bridge stays Windows-only.
      server.resource["^/api/vdd/status$"]["GET"] = getVddStatus;
