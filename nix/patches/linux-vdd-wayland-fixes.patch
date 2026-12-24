@@ -55,7 +55,7 @@ index 2e658d2..2773905 100644
      if (explicit_vdd) {
        intent.target = display_intent_t::target_e::vdd;
 diff --git a/src/display_device/vdd_utils.cpp b/src/display_device/vdd_utils.cpp
-index f3f7193..bb4ba18 100644
+index f3f7193..7c05870 100644
 --- a/src/display_device/vdd_utils.cpp
 +++ b/src/display_device/vdd_utils.cpp
 @@ -1032,6 +1032,7 @@ namespace display_device {
@@ -74,20 +74,49 @@ index f3f7193..bb4ba18 100644
  #include "src/logging.h"
  #include "src/platform/common.h"
  #include "src/platform/linux/compositor_output.h"
-@@ -1672,36 +1674,65 @@ namespace display_device::vdd_utils {
+@@ -1084,6 +1086,9 @@ namespace display_device::vdd_utils {
+     class elevated_caps {
+     public:
+       elevated_caps() {
++        if (++depth_ > 1) {
++          return;
++        }
+         caps = cap_get_proc();
+         if (!caps) {
+           return;
+@@ -1095,6 +1100,9 @@ namespace display_device::vdd_utils {
+       }
+ 
+       ~elevated_caps() {
++        if (--depth_ > 0) {
++          return;
++        }
+         if (!caps) {
+           return;
+         }
+@@ -1110,6 +1118,7 @@ namespace display_device::vdd_utils {
+       operator=(const elevated_caps &) = delete;
+ 
+       cap_t caps {};
++      static inline thread_local int depth_ { 0 };
+     };
+ #else
+     /**
+@@ -1672,36 +1681,66 @@ namespace display_device::vdd_utils {
       *          compositor to react. A slow probe of our own must never arm the
       *          cooldown that hides the compositor's answer for the next 20 s.
       */
 +    struct compositor_probe_caps_t {
 +      bool observable { false };
 +      bool avoid_crtc_steal { false };
++      bool strict_refuse { false };
 +    };
 +
 +    compositor_probe_caps_t
 +    compositor_probe_caps() {
 +      const bool kscreen = platf::kscreen::session_supports_kscreen();
 +      const bool wlr = !kscreen && platf::wlr_randr::session_supports_wlr_randr();
-+      return { kscreen || wlr, kscreen };
++      return { kscreen || wlr, kscreen, kscreen };
 +    }
 +
      compositor_probe_e
@@ -99,18 +128,18 @@ index f3f7193..bb4ba18 100644
 +        if (!platf::kscreen::probe_allowed(true)) {
 +          return compositor_probe_e::unavailable;
 +        }
- 
--      const auto result = platf::kscreen::run("-o", platf::kscreen::kProbeTimeout);
--      if (result.exit_code != 0) {
--        platf::kscreen::note_unavailable(result.exit_code < 0 ? "kscreen-doctor did not respond" : "kscreen-doctor failed");
--        return compositor_probe_e::unavailable;
++
 +        const auto result = platf::kscreen::run("-o", platf::kscreen::kProbeTimeout);
 +        if (result.exit_code != 0) {
 +          platf::kscreen::note_unavailable(result.exit_code < 0 ? "kscreen-doctor did not respond" : "kscreen-doctor failed");
 +          return compositor_probe_e::unavailable;
 +        }
 +        platf::kscreen::note_available();
-+
+ 
+-      const auto result = platf::kscreen::run("-o", platf::kscreen::kProbeTimeout);
+-      if (result.exit_code != 0) {
+-        platf::kscreen::note_unavailable(result.exit_code < 0 ? "kscreen-doctor did not respond" : "kscreen-doctor failed");
+-        return compositor_probe_e::unavailable;
 +        // Stripped lines look like "Output: 1 DP-2 <uuid>"; match the name field,
 +        // not a substring — a connector-name substring could turn up inside the
 +        // uuid of an unrelated output.
@@ -162,7 +191,7 @@ index f3f7193..bb4ba18 100644
      }
  
      /**
-@@ -1734,7 +1765,7 @@ namespace display_device::vdd_utils {
+@@ -1734,7 +1773,7 @@ namespace display_device::vdd_utils {
       */
      compositor_wait_t
      wait_for_compositor_output(const std::string &connector, const std::string &card, std::chrono::milliseconds timeout) {
@@ -171,7 +200,7 @@ index f3f7193..bb4ba18 100644
          return {};
        }
  
-@@ -2488,6 +2519,24 @@ namespace display_device::vdd_utils {
+@@ -2488,6 +2527,24 @@ namespace display_device::vdd_utils {
      }
    }  // namespace
  
@@ -196,7 +225,63 @@ index f3f7193..bb4ba18 100644
    std::string
    live_virtual_display_connector() {
      std::lock_guard lock { state_mutex };
-@@ -2737,11 +2786,11 @@ namespace display_device::vdd_utils {
+@@ -2657,13 +2714,35 @@ namespace display_device::vdd_utils {
+     // must not be read as "not advertised" -- those sessions keep the previous
+     // answer based on the live connector.
+     const auto advertised = platf::kscreen::advertised_modes(output);
+-    if (advertised.empty()) {
+-      return !output.empty() && !vdd_connector.empty();
++    if (!advertised.empty()) {
++      return std::any_of(advertised.begin(), advertised.end(), [&](const auto &mode) {
++        return advertised_mode_matches(mode.width, mode.height, mode.refresh_hz, requested_mode);
++      });
++    }
++
++    if (platf::wlr_randr::session_supports_wlr_randr()) {
++      const auto state = platf::wlr_randr::query(platf::wlr_randr::kProbeTimeout);
++      if (!state.heads.empty()) {
++        for (const auto &head : state.heads) {
++          if (head.name == output) {
++            if (head.modes.empty()) {
++              return false;
++            }
++            return std::any_of(head.modes.begin(), head.modes.end(), [&](const auto &mode) {
++              return advertised_mode_matches(
++                mode.width,
++                mode.height,
++                static_cast<unsigned int>(std::lround(mode.refresh)),
++                requested_mode);
++            });
++          }
++        }
++        // Output is not listed by wlr-randr; fall through to the DRM-level
++        // check below so `!strict_refuse` sessions do not falsely fail here.
++      }
+     }
+ 
+-    return std::any_of(advertised.begin(), advertised.end(), [&](const auto &mode) {
+-      return advertised_mode_matches(mode.width, mode.height, mode.refresh_hz, requested_mode);
+-    });
++    return !output.empty() && !vdd_connector.empty();
+   }
+ 
+   bool
+@@ -2684,11 +2763,11 @@ namespace display_device::vdd_utils {
+       // shared fields describe whichever display was touched last, and reporting
+       // *that* connector as published would only move the failure downstream.
+       if (!client_identifier.empty()) {
+-        if (const auto target = vdd_instances::session_mode_target(records_locked(), client_identifier, selected_instance);
+-            target.kind == vdd_instances::session_mode_target_e::instance) {
++        const auto target = vdd_instances::session_mode_target(records_locked(), client_identifier, selected_instance);
++        if (target.kind == vdd_instances::session_mode_target_e::instance) {
+           load_instance_locked(target.index);
+         }
+-        else {
++        else if (target.kind != vdd_instances::session_mode_target_e::selected) {
+           BOOST_LOG(error) << "vdd: client "sv << client_identifier
+                            << " has no live virtual display; cannot check whether it published "sv
+                            << requested_mode.resolution.width << 'x' << requested_mode.resolution.height
+@@ -2737,11 +2816,11 @@ namespace display_device::vdd_utils {
      // not be raced with a master steal. The observable compositor gets woken
      // explicitly, because it ignores the connector-level event the cycle
      // emits (see notify_compositor).
@@ -211,7 +296,7 @@ index f3f7193..bb4ba18 100644
        force_crtc_assignment("/dev/dri/" + card, connector);
      }
      enable_output_via_compositor(connector);
-@@ -3124,16 +3173,17 @@ namespace display_device::vdd_utils {
+@@ -3124,16 +3203,21 @@ namespace display_device::vdd_utils {
      // compositor mid-activation fails its atomic commit and it drops the output
      // for good. Compositor first; the steal only exists for compositors that
      // cannot be observed at all.
@@ -224,16 +309,20 @@ index f3f7193..bb4ba18 100644
      // whole connector.
 -    auto compositor_wait = wait_for_compositor_output(
 -      connector, card, compositor_observable ? kCompositorSurfaceBudget : std::chrono::milliseconds { 2500 });
-+    const auto wait_budget = probe_caps.avoid_crtc_steal ? kCompositorSurfaceBudget : std::chrono::milliseconds { 2500 };
++    const auto wait_budget = probe_caps.avoid_crtc_steal
++                               ? kCompositorSurfaceBudget
++                               : (compositor_observable ? std::chrono::milliseconds { 5000 } : std::chrono::milliseconds { 2500 });
 +    auto compositor_wait = wait_for_compositor_output(connector, card, wait_budget);
      bool crtc_assigned = connector_has_crtc(card, connector);
  
 -    if (!compositor_wait.seen && !compositor_observable && !crtc_assigned) {
 +    if (!compositor_wait.seen && !probe_caps.avoid_crtc_steal && !crtc_assigned) {
++      enable_output_via_compositor(connector);
++      crtc_assigned = connector_has_crtc(card, connector);
        for (int attempt = 0; attempt < 4 && !crtc_assigned; ++attempt) {
          force_crtc_assignment("/dev/dri/" + card, connector);
          enable_output_via_compositor(connector);
-@@ -3148,7 +3198,7 @@ namespace display_device::vdd_utils {
+@@ -3148,7 +3232,7 @@ namespace display_device::vdd_utils {
          // activation of this connector event. Recycling the connector hands
          // it a fresh attempt; the EDID override survives the cycle.
          const auto recycled_wait = wait_for_compositor_output(connector, card, std::chrono::milliseconds { 1000 });
@@ -242,7 +331,7 @@ index f3f7193..bb4ba18 100644
          if (!compositor_wait.seen) {
            BOOST_LOG(warning) << "vdd: recycling "sv << connector
                               << " so the compositor retries its activation"sv;
-@@ -3156,8 +3206,9 @@ namespace display_device::vdd_utils {
+@@ -3156,8 +3240,9 @@ namespace display_device::vdd_utils {
            wait_for_status(status_path, "disconnected", 10, std::chrono::milliseconds { 200 });
            write_text_file(status_path, "on");
            wait_for_status(status_path, "connected", 10, std::chrono::milliseconds { 300 });
@@ -253,7 +342,40 @@ index f3f7193..bb4ba18 100644
          }
        }
      }
-@@ -3189,8 +3240,8 @@ namespace display_device::vdd_utils {
+@@ -3170,15 +3255,23 @@ namespace display_device::vdd_utils {
+         break;
+ 
+       case compositor_verdict_e::refuse:
+-        // The compositor answered and still does not list the connector.
+-        // `connector_has_crtc` is not evidence to the contrary here: a
+-        // connector left "enabled" while disconnected keeps its encoder from an
+-        // earlier run, and KScreen cannot address an output it never listed.
+-        // Returning true would only move the failure to the mode set with a
+-        // bogus "live" log in front of it; fail where the cause is visible.
+-        BOOST_LOG(error) << "vdd: compositor never surfaced "sv << connector
+-                         << "; refusing to create a virtual display it cannot use"sv;
+-        return false;
++        if (probe_caps.strict_refuse) {
++          // The compositor answered and still does not list the connector.
++          // `connector_has_crtc` is not evidence to the contrary here: a
++          // connector left "enabled" while disconnected keeps its encoder from an
++          // earlier run, and KScreen cannot address an output it never listed.
++          // Returning true would only move the failure to the mode set with a
++          // bogus "live" log in front of it; fail where the cause is visible.
++          BOOST_LOG(error) << "vdd: compositor never surfaced "sv << connector
++                           << "; refusing to create a virtual display it cannot use"sv;
++          return false;
++        }
++        BOOST_LOG(warning) << "vdd: compositor did not list "sv << connector
++                           << "; continuing with the DRM-level connector state"sv;
++        if (crtc_assigned) {
++          enable_output_via_compositor(connector);
++        }
++        break;
+ 
+       case compositor_verdict_e::unverified:
+         if (compositor_observable) {
+@@ -3189,8 +3282,8 @@ namespace display_device::vdd_utils {
            // missing answer.
            BOOST_LOG(warning) << "vdd: could not get an answer from the compositor about "sv << connector
                               << " within "sv
@@ -283,8 +405,21 @@ index e4645d1..7e0302e 100644
    /**
     * @brief DRM node name (e.g. "card1") owning the live virtual output, or empty
     *        when none is active.
+diff --git a/src/nvhttp.cpp b/src/nvhttp.cpp
+index 05e5007..2991784 100644
+--- a/src/nvhttp.cpp
++++ b/src/nvhttp.cpp
+@@ -846,7 +846,7 @@ namespace nvhttp {
+     if (appid > 0) {
+       auto err = proc::proc.execute(appid, launch_session);
+       if (err) {
+-        tree.put("root.<xmlattr>.status_code", err);
++        tree.put("root.<xmlattr>.status_code", err > 0 ? err : 500);
+         tree.put("root.<xmlattr>.status_message", "Failed to start the specified application");
+         tree.put("root.gamesession", 0);
+ 
 diff --git a/src/platform/linux/audio.cpp b/src/platform/linux/audio.cpp
-index d563a5d..7702b8d 100644
+index d563a5d..45970fb 100644
 --- a/src/platform/linux/audio.cpp
 +++ b/src/platform/linux/audio.cpp
 @@ -436,6 +436,7 @@ namespace platf {
@@ -314,6 +449,25 @@ index d563a5d..7702b8d 100644
  
          alarm->wait();
          // No need to check status. If it failed just return default name.
+@@ -963,11 +971,14 @@ namespace platf {
+         unload_null(mic_sink_index);
+ 
+         if (worker.joinable()) {
+-          pa_context_disconnect(ctx.get());
++          const auto st = pa_context_get_state(ctx.get());
++          if (st != PA_CONTEXT_FAILED && st != PA_CONTEXT_TERMINATED && st != PA_CONTEXT_UNCONNECTED) {
++            pa_context_disconnect(ctx.get());
+ 
+-          KITTY_WHILE_LOOP(auto event = events->pop(), event != terminated && event != failed, {
+-            event = events->pop();
+-          })
++            KITTY_WHILE_LOOP(auto event = events->pop(), event != terminated && event != failed, {
++              event = events->pop();
++            })
++          }
+ 
+           pa_mainloop_quit(loop.get(), 0);
+           worker.join();
 diff --git a/src/platform/linux/display_device.cpp b/src/platform/linux/display_device.cpp
 index 58a8ec8..7bb057d 100644
 --- a/src/platform/linux/display_device.cpp
@@ -352,10 +506,57 @@ index 7add901..3b8e69b 100644
      }
  
 diff --git a/src/platform/linux/kmsgrab.cpp b/src/platform/linux/kmsgrab.cpp
-index 9e0b1cf..aa71582 100644
+index 9e0b1cf..52befb0 100644
 --- a/src/platform/linux/kmsgrab.cpp
 +++ b/src/platform/linux/kmsgrab.cpp
-@@ -462,6 +462,9 @@ namespace platf {
+@@ -14,6 +14,7 @@
+ 
+ #include <algorithm>
+ #include <cctype>
++#include <cstddef>
+ #include <filesystem>
+ #include <fstream>
+ #include <map>
+@@ -48,6 +49,10 @@ namespace platf {
+     public:
+       cap_sys_admin() {
+         caps = cap_get_proc();
++        if (!caps) {
++          BOOST_LOG(error) << "Failed to query process capabilities for CAP_SYS_ADMIN";
++          return;
++        }
+ 
+         cap_value_t sys_admin = CAP_SYS_ADMIN;
+         if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &sys_admin, CAP_SET) || cap_set_proc(caps)) {
+@@ -56,6 +61,9 @@ namespace platf {
+       }
+ 
+       ~cap_sys_admin() {
++        if (!caps) {
++          return;
++        }
+         cap_value_t sys_admin = CAP_SYS_ADMIN;
+         if (cap_set_flag(caps, CAP_EFFECTIVE, 1, &sys_admin, CAP_CLEAR) || cap_set_proc(caps)) {
+           BOOST_LOG(error) << "Failed to drop CAP_SYS_ADMIN";
+@@ -420,6 +428,17 @@ namespace platf {
+         return ver && ver->name && strncmp(ver->name, "nvidia-drm", 10) == 0;
+       }
+ 
++      bool
++      is_primary(std::uint32_t plane_id) {
++        auto props = plane_props(plane_id);
++        for (auto &[prop, val] : props) {
++          if (prop->name == "type"sv) {
++            return val == DRM_PLANE_TYPE_PRIMARY;
++          }
++        }
++        return true;
++      }
++
+       bool
+       is_cursor(std::uint32_t plane_id) {
+         auto props = plane_props(plane_id);
+@@ -462,6 +481,9 @@ namespace platf {
        int
        get_crtc_index_by_id(std::uint32_t crtc_id) {
          auto resources = res();
@@ -365,16 +566,114 @@ index 9e0b1cf..aa71582 100644
          for (int i = 0; i < resources->count_crtcs; i++) {
            if (resources->crtcs[i] == crtc_id) {
              return i;
-@@ -514,7 +517,7 @@ namespace platf {
+@@ -514,8 +536,14 @@ namespace platf {
        handleFD(std::uint32_t handle) {
          file_t fb_fd;
  
 -        auto status = drmPrimeHandleToFD(fd.el, handle, 0 /* flags */, &fb_fd.el);
 +        auto status = drmPrimeHandleToFD(fd.el, handle, DRM_CLOEXEC, &fb_fd.el);
          if (status) {
++          const int err = errno;
++          if (fb_fd.el >= 0) {
++            close(fb_fd.el);
++            fb_fd.el = -1;
++          }
++          errno = err;
            return {};
          }
-@@ -991,7 +994,12 @@ namespace platf {
+ 
+@@ -692,25 +720,41 @@ namespace platf {
+       init(const std::string &display_name, const ::video::config_t &config) {
+         delay = std::chrono::nanoseconds { 1s } / config.framerate;
+ 
+-        int monitor_index = util::from_view(display_name);
+-        int monitor = 0;
+-
+         // The wizard's GPU selection (adapter_name holds a kernel driver
+         // name like "nvidia") narrows the capture to matching cards.
+         std::string preferred_adapter = config::video.adapter_name;
+         boost::algorithm::trim(preferred_adapter);
+ 
+         // Displays are named after their DRM connector ("eDP-1", "DP-1", ...).
+-        // When a virtual display session is live, the virtual connector takes
+-        // priority; otherwise a non-numeric display_name selects the connector
+-        // by name and a numeric one keeps the legacy enumeration index.
++        // Normalize card-prefixed names ("card1-DP-2" -> "DP-2") and VDD aliases
++        // ("ZakoHDR", "Zako HDR", "23172") so they resolve cleanly without
++        // misinterpreting the VDD device ID as a monitor index.
+         const auto vdd_connector = display_device::vdd_utils::live_virtual_display_connector();
+-        // The connector name above is card-local; on a multi-GPU machine another
+-        // card can expose the same name, so pin the search to the owner.
+         const auto vdd_card = display_device::vdd_utils::live_virtual_display_card();
+-        const bool name_is_index = !display_name.empty() && std::all_of(display_name.begin(), display_name.end(), ::isdigit);
+-        const std::string target_connector = !vdd_connector.empty() ? vdd_connector :
+-          (name_is_index ? std::string {} : display_name);
++        const bool is_vdd_alias = display_device::vdd_utils::is_vdd_display_alias(display_name);
++        std::string normalized_name = display_name;
++        if (normalized_name.rfind("card", 0) == 0) {
++          if (const auto dash = normalized_name.find('-');
++              dash != std::string::npos && dash > 4 &&
++              std::all_of(normalized_name.begin() + 4, normalized_name.begin() + static_cast<std::ptrdiff_t>(dash),
++                          [](unsigned char ch) { return std::isdigit(ch) != 0; })) {
++            normalized_name.erase(0, dash + 1);
++          }
++        }
++        const bool name_is_index = !normalized_name.empty() && !is_vdd_alias &&
++          std::all_of(normalized_name.begin(), normalized_name.end(),
++                      [](unsigned char ch) { return std::isdigit(ch) != 0; });
++        int monitor_index = name_is_index ? util::from_view(normalized_name) : 0;
++        int monitor = 0;
++
++        std::string target_connector;
++        if (is_vdd_alias || normalized_name.empty()) {
++          target_connector = vdd_connector;
++        }
++        else if (!name_is_index) {
++          target_connector = normalized_name;
++        }
++        const bool targeting_vdd = !vdd_connector.empty() && target_connector == vdd_connector;
+ 
+         fs::path card_dir { "/dev/dri"sv };
+ 
+@@ -727,7 +771,7 @@ namespace platf {
+             continue;
+           }
+ 
+-          if (!vdd_card.empty() && filestring != vdd_card) {
++          if (targeting_vdd && !vdd_card.empty() && filestring != vdd_card) {
+             BOOST_LOG(debug) << file << " does not host the virtual display ("sv << vdd_card << ')';
+             continue;
+           }
+@@ -802,7 +846,7 @@ namespace platf {
+             // Each rebuild restarts from the same base so the retry loop cannot
+             // shift the very names it is retrying for.
+             const auto base = [&]() {
+-              if (!vdd_connector.empty()) {
++              if (targeting_vdd) {
+                 return kms::conn_type_count_t {};
+               }
+ 
+@@ -863,7 +907,7 @@ namespace platf {
+               continue;
+             }
+ 
+-            if (card.is_cursor(plane->plane_id)) {
++            if (!card.is_primary(plane->plane_id)) {
+               continue;
+             }
+ 
+@@ -930,8 +974,8 @@ namespace platf {
+ 
+             img_width = fb->width;
+             img_height = fb->height;
+-            img_offset_x = crtc->x;
+-            img_offset_y = crtc->y;
++            img_offset_x = (crtc->x <= fb->width && crtc->width <= fb->width - crtc->x) ? static_cast<int>(crtc->x) : 0;
++            img_offset_y = (crtc->y <= fb->height && crtc->height <= fb->height - crtc->y) ? static_cast<int>(crtc->y) : 0;
+ 
+             this->env_width = ::platf::kms::env_width;
+             this->env_height = ::platf::kms::env_height;
+@@ -991,7 +1035,12 @@ namespace platf {
            }
          }
  
@@ -388,7 +687,38 @@ index 9e0b1cf..aa71582 100644
          return -1;
  
        // Neatly break from nested for loop
-@@ -1073,6 +1081,9 @@ namespace platf {
+@@ -1000,6 +1049,8 @@ namespace platf {
+         // Look for the cursor plane for this CRTC
+         cursor_plane_id = -1;
+         auto end = std::end(card);
++        if (crtc_index >= 0 && crtc_index < 32) {
++        const auto crtc_mask = 1u << static_cast<unsigned int>(crtc_index);
+         for (auto plane = std::begin(card); plane != end; ++plane) {
+           if (!card.is_cursor(plane->plane_id)) {
+             continue;
+@@ -1008,11 +1059,11 @@ namespace platf {
+           // NB: We do not skip unused planes here because cursor planes
+           // will look unused if the cursor is currently hidden.
+ 
+-          if (!(plane->possible_crtcs & (1 << crtc_index))) {
++          if (!(plane->possible_crtcs & crtc_mask)) {
+             // Skip cursor planes for other CRTCs
+             continue;
+           }
+-          else if (plane->possible_crtcs != (1 << crtc_index)) {
++          else if (plane->possible_crtcs != crtc_mask) {
+             // We assume a 1:1 mapping between cursor planes and CRTCs, which seems to
+             // match the behavior of drivers in the real world. If it's violated, we'll
+             // proceed anyway but print a warning in the log.
+@@ -1023,6 +1074,7 @@ namespace platf {
+           cursor_plane_id = plane->plane_id;
+           break;
+         }
++        }
+ 
+         if (cursor_plane_id < 0) {
+           BOOST_LOG(warning) << "No KMS cursor plane found. Cursor may not be displayed while streaming!"sv;
+@@ -1073,6 +1125,9 @@ namespace platf {
          }
  
          plane_t plane = drmModeGetPlane(card.fd.el, cursor_plane_id);
@@ -398,7 +728,7 @@ index 9e0b1cf..aa71582 100644
  
          std::optional<std::int32_t> prop_crtc_x;
          std::optional<std::int32_t> prop_crtc_y;
-@@ -1270,12 +1281,16 @@ namespace platf {
+@@ -1270,12 +1325,16 @@ namespace platf {
          }
  
          plane_t plane = drmModeGetPlane(card.fd.el, plane_id);
@@ -417,6 +747,15 @@ index 9e0b1cf..aa71582 100644
          auto fb = card.fb(plane.get());
          if (!fb) {
            // This can happen if the display is being reconfigured while streaming
+@@ -1922,7 +1981,7 @@ namespace platf {
+           continue;
+         }
+ 
+-        if (card.is_cursor(plane->plane_id)) {
++        if (!card.is_primary(plane->plane_id)) {
+           continue;
+         }
+ 
 diff --git a/src/platform/linux/misc.cpp b/src/platform/linux/misc.cpp
 index 7198a20..d683df1 100644
 --- a/src/platform/linux/misc.cpp
@@ -483,6 +822,141 @@ index 7198a20..d683df1 100644
    }
  
    int
+diff --git a/src/platform/linux/vdd_edid.cpp b/src/platform/linux/vdd_edid.cpp
+index dffb70a..d7c332e 100644
+--- a/src/platform/linux/vdd_edid.cpp
++++ b/src/platform/linux/vdd_edid.cpp
+@@ -36,26 +36,44 @@ namespace vdd_edid {
+   }  // namespace
+ 
+   namespace {
+-    // CTA-861-H HDR Static Metadata luminance encoding.
++    // CTA-861-H HDR Static Metadata luminance encoding:
++    // Max luminance: CV = round(32 * log2(nits / 50))
+     std::uint8_t
+     encode_hdr_luminance_nits(double nits) {
+-      const double code = nits * 100.0 / 1499.0;
++      if (nits <= 50.0) {
++        return 0;
++      }
++      const double code = std::round(32.0 * std::log2(nits / 50.0));
+       return static_cast<std::uint8_t>(std::clamp(code, 0.0, 255.0));
+     }
+ 
++    // Min luminance: CV = round(255 * sqrt(100 * min_nits / max_nits))
+     std::uint8_t
+-    encode_hdr_min_luminance_nits(double nits) {
+-      // Minimum luminance is quadratic relative to the 1499 nits max range.
+-      const double rel = nits <= 0 ? 0.0 : std::sqrt(nits / 1499.0);
+-      const double code = 255.0 * rel;
++    encode_hdr_min_luminance_nits(double min_nits, double max_nits) {
++      if (min_nits <= 0.0 || max_nits <= 0.0) {
++        return 0;
++      }
++      const double code = std::round(255.0 * std::sqrt(100.0 * min_nits / max_nits));
+       return static_cast<std::uint8_t>(std::clamp(code, 0.0, 255.0));
+     }
+ 
++    // Align h_total = width + h_blank to an 8-pixel boundary so character-clock
++    // parsers accept non-multiple-of-8 widths (e.g. 2772x1280).
++    unsigned int
++    aligned_h_blank(unsigned int width) {
++      unsigned int h_blank = std::max(80u, static_cast<unsigned int>(width * 0.08));
++      const unsigned int rem = (width + h_blank) % 8u;
++      if (rem != 0u) {
++        h_blank += 8u - rem;
++      }
++      return h_blank;
++    }
++
+     // Pixel clock (Hz) under the generator's blanking model — the single
+     // source of truth for DTD encoding and the feasibility check.
+     double
+     dtd_pixel_clock_hz(unsigned int width, unsigned int height, unsigned int refresh_hz) {
+-      const unsigned int h_blank = std::max(80u, static_cast<unsigned int>(width * 0.08));
++      const unsigned int h_blank = aligned_h_blank(width);
+       const unsigned int h_total = width + h_blank;
+ 
+       unsigned int v_blank = std::max(23u, static_cast<unsigned int>(height * 0.025));
+@@ -68,7 +86,7 @@ namespace vdd_edid {
+     build_dtd(unsigned int width, unsigned int height, unsigned int refresh_hz, unsigned int h_size_mm, unsigned int v_size_mm) {
+       const unsigned int h_active = width;
+       const unsigned int v_active = height;
+-      const unsigned int h_blank = std::max(80u, static_cast<unsigned int>(width * 0.08));
++      const unsigned int h_blank = aligned_h_blank(width);
+       const unsigned int v_blank = std::max(23u, static_cast<unsigned int>(height * 0.025));
+ 
+       const auto pixel_clock_hz = dtd_pixel_clock_hz(width, height, refresh_hz);
+@@ -256,17 +274,24 @@ namespace vdd_edid {
+     // preferred one, or the descriptor contradicts the mode list.
+     unsigned int min_advertised_hz = refresh_hz;
+     unsigned int max_advertised_hz = refresh_hz;
++    auto h_rate_khz = [](unsigned int h, unsigned int hz) {
++      const unsigned int vb = std::max(23u, static_cast<unsigned int>(h * 0.025));
++      return static_cast<double>(h + vb) * hz / 1000.0;
++    };
++    double max_h_khz = h_rate_khz(height, refresh_hz);
+     for (const auto &m : extras) {
+       min_advertised_hz = std::min(min_advertised_hz, std::get<2>(m));
+       max_advertised_hz = std::max(max_advertised_hz, std::get<2>(m));
++      max_h_khz = std::max(max_h_khz, h_rate_khz(std::get<1>(m), std::get<2>(m)));
+     }
+     const auto min_v_rate = static_cast<std::uint8_t>(std::clamp(min_advertised_hz - std::min(5u, min_advertised_hz - 1u), 24u, 255u));
+     const auto max_v_rate = static_cast<std::uint8_t>(std::min(max_advertised_hz + 5u, 255u));
++    const auto max_h_rate = static_cast<std::uint8_t>(std::clamp(static_cast<unsigned int>(std::ceil(max_h_khz)) + 5u, 160u, 255u));
+     const std::uint8_t range_limits[18] = {
+       0x00, 0x00, 0x00, 0xFD, 0x00,
+       min_v_rate, max_v_rate,
+-      30, 160,  // H rate kHz
+-      220,      // Max pixel clock (x10 MHz)
++      30, max_h_rate,  // H rate kHz
++      220,             // Max pixel clock (x10 MHz)
+       0x00, 0x0A,
+       0x20, 0x20, 0x20, 0x20, 0x20, 0x20,
+     };
+@@ -315,7 +340,7 @@ namespace vdd_edid {
+           edid[offset + 3] = 0x01;
+           edid[offset + 4] = opts.hdr_max_nits >= 0 ? encode_hdr_luminance_nits(opts.hdr_max_nits) : 0x78;
+           edid[offset + 5] = opts.hdr_max_full_nits >= 0 ? encode_hdr_luminance_nits(opts.hdr_max_full_nits) : 0x5A;
+-          edid[offset + 6] = opts.hdr_min_nits >= 0 ? encode_hdr_min_luminance_nits(opts.hdr_min_nits) : 0x32;
++          edid[offset + 6] = opts.hdr_min_nits >= 0 ? encode_hdr_min_luminance_nits(opts.hdr_min_nits, opts.hdr_max_nits > 0 ? opts.hdr_max_nits : 1000.0) : 0x32;
+           offset += 7;
+         }
+ 
+@@ -326,7 +351,7 @@ namespace vdd_edid {
+         offset += 3;
+ 
+         // HDMI Forum Vendor Specific Data Block
+-        const std::uint8_t hdmi_forum[8] = { 0x67, 0xD8, 0x5D, 0xC4, 0x01, 0x78, 0x00, 0x00 };
++        const std::uint8_t hdmi_forum[8] = { 0x67, 0xD8, 0x5D, 0xC4, 0x01, 0x84, 0x00, 0x00 };
+         std::copy(std::begin(hdmi_forum), std::end(hdmi_forum), edid.begin() + offset);
+         offset += 8;
+ 
+diff --git a/src/platform/linux/wlr_randr.cpp b/src/platform/linux/wlr_randr.cpp
+index 0cf4039..3e866be 100644
+--- a/src/platform/linux/wlr_randr.cpp
++++ b/src/platform/linux/wlr_randr.cpp
+@@ -169,14 +169,17 @@ namespace platf::wlr_randr {
+      */
+     bool
+     parse_head_line(std::string_view text, head_t &head) {
++      if (text.empty()) {
++        return false;
++      }
+       const auto separator = text.find(' ');
+-      if (separator == std::string_view::npos || separator == 0) {
++      if (separator == 0) {
+         return false;
+       }
+-      head.name = std::string { text.substr(0, separator) };
++      head.name = std::string { separator == std::string_view::npos ? text : text.substr(0, separator) };
+       head.description.clear();
+ 
+-      const auto open = text.find('"', separator);
++      const auto open = separator == std::string_view::npos ? std::string_view::npos : text.find('"', separator);
+       if (open != std::string_view::npos) {
+         const auto close = text.find_last_of('"');
+         if (close > open) {
 diff --git a/src/video.cpp b/src/video.cpp
 index bad5e9f..e108a7e 100644
 --- a/src/video.cpp
