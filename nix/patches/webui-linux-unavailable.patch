@@ -65,7 +65,7 @@ index 8e63f86..57bc285 100644
      actions: {
        vdd: { note: 'viaPanel' }, usb: { note: 'viaPanel' }, vigem: { note: 'viaPanel' }, mouse: { note: 'viaPanel' }, vulkan: { note: 'viaPanel' }, mic: { note: 'viaPanel' },
 diff --git a/src_assets/common/assets/web/composables/useDisplayLive.js b/src_assets/common/assets/web/composables/useDisplayLive.js
-index a1b5af6..1c6d817 100644
+index a1b5af6..f108a8b 100644
 --- a/src_assets/common/assets/web/composables/useDisplayLive.js
 +++ b/src_assets/common/assets/web/composables/useDisplayLive.js
 @@ -1,4 +1,5 @@
@@ -74,17 +74,26 @@ index a1b5af6..1c6d817 100644
  
  // Changing the display itself: the resolution, the refresh rate and the scaling of the display that is streamed (or the one the person chose). The browser cannot do it; the
  // control panel can, through two commands of its own (list_display_modes / set_display_mode) and the DPI path it already has (get_current_dpi / set_desktop_dpi). In the panel's
-@@ -23,7 +24,8 @@ export const SCALES = Object.freeze([100, 125, 150, 175, 200, 225, 250, 275, 300
+@@ -23,9 +24,17 @@ export const SCALES = Object.freeze([100, 125, 150, 175, 200, 225, 250, 275, 300
   */
  export function useDisplayLive(target) {
    const invoke = invoker()
 -  const live = !!invoke
 +  const live = ref(!!invoke)
++  const isVirtual = ref(false)
 +  let linuxOutput = null
++  let linuxSavedSide = ''
    const modes = ref([])
    const model = ref({ resolution: '', refresh: 0, scale: 100 })
++  const scales = computed(() => {
++    const cur = Number(model.value.scale)
++    if (!cur || SCALES.includes(cur)) return SCALES
++    return [...SCALES, cur].sort((a, b) => a - b)
++  })
    const state = ref('')
-@@ -38,15 +40,32 @@ export function useDisplayLive(target) {
+   const error = ref('')
+   const loading = ref(false)
+@@ -38,15 +47,38 @@ export function useDisplayLive(target) {
    })
  
    async function load() {
@@ -110,21 +119,27 @@ index a1b5af6..1c6d817 100644
 -    try { const dpi = await invoke('get_current_dpi'); if (dpi) model.value = { ...model.value, scale: SCALES.includes(dpi) ? dpi : Math.min(300, Math.max(100, Math.round(dpi / 25) * 25)) } } catch { /* the scaling stays at 100 */ }
 +      const res = await apiJson('/api/display/layout')
 +      const list = Array.isArray(res?.outputs) ? res.outputs : []
-+      const picked = list.find((o) => o.is_virtual && o.enabled) || list.find((o) => o.enabled) || list[0] || null
++      const wanted = String(target() || '').trim()
++      const picked = (wanted ? list.find((o) => o.name === wanted) : null)
++        || list.find((o) => o.is_virtual && o.enabled)
++        || list.find((o) => o.enabled)
++        || list[0]
++        || null
 +      linuxOutput = picked
++      isVirtual.value = !!picked?.is_virtual
++      linuxSavedSide = typeof res?.saved_vdd_position?.side === 'string' ? res.saved_vdd_position.side : ''
 +      live.value = res?.backend === 'wlr-randr' && !!picked
 +      if (picked && picked.width && picked.height) {
 +        const hz = Math.round(Number(picked.refresh) || 60)
 +        modes.value = [{ width: picked.width, height: picked.height, hz: [hz] }]
-+        const pct = Math.round((Number(picked.scale) || 1) * 100)
-+        const clamped = SCALES.includes(pct) ? pct : Math.min(300, Math.max(100, Math.round(pct / 25) * 25))
-+        model.value = { resolution: `${picked.width}x${picked.height}`, refresh: hz, scale: clamped }
++        const pct = Math.min(400, Math.max(50, Math.round((Number(picked.scale) || 1) * 100)))
++        model.value = { resolution: `${picked.width}x${picked.height}`, refresh: hz, scale: pct }
 +      }
-+    } catch { linuxOutput = null; live.value = false }
++    } catch { linuxOutput = null; isVirtual.value = false; linuxSavedSide = ''; live.value = false }
      loading.value = false
    }
    watch(target, load)
-@@ -59,14 +78,33 @@ export function useDisplayLive(target) {
+@@ -59,19 +91,38 @@ export function useDisplayLive(target) {
    })
  
    async function apply({ kind }) {
@@ -156,13 +171,19 @@ index a1b5af6..1c6d817 100644
 +          }],
 +        }
 +        if (linuxOutput.is_virtual) {
-+          body.vdd_position = { x: Math.round(Number(linuxOutput.x) || 0), y: Math.round(Number(linuxOutput.y) || 0), scale, transform: linuxOutput.transform || 'normal' }
++          body.vdd_position = { x: Math.round(Number(linuxOutput.x) || 0), y: Math.round(Number(linuxOutput.y) || 0), scale, transform: linuxOutput.transform || 'normal', ...(linuxSavedSide ? { side: linuxSavedSide } : {}) }
 +        }
 +        const res = await apiJson('/api/display/layout', { method: 'POST', body })
 +        if (!res?.status) throw new Error(res?.error || 'Failed to apply display scale')
        }
        state.value = 'applied'
        setTimeout(() => { if (state.value === 'applied') state.value = '' }, 2500)
+     } catch (e) { state.value = 'failed'; error.value = String(e) }
+   }
+ 
+-  return { live, model, resolutions, refreshes, state, error, loading, load, apply }
++  return { live, isVirtual, scales, model, resolutions, refreshes, state, error, loading, load, apply }
+ }
 diff --git a/src_assets/common/assets/web/configs/tabs/Audio.vue b/src_assets/common/assets/web/configs/tabs/Audio.vue
 index 16ebe13..73ead5b 100644
 --- a/src_assets/common/assets/web/configs/tabs/Audio.vue
@@ -233,19 +254,29 @@ index 11de569..e8a5470 100644
        <NvidiaVsyncCard :config="config" :platform="platform" />
      </MGroup>
 diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
-index 29de129..44ec639 100644
+index 29de129..e542cdf 100644
 --- a/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
 +++ b/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
+@@ -20,7 +20,7 @@ const store = useVddSettings()
+ const windows = computed(() => props.platform === 'windows')
+ 
+ const VDD = 'ZakoHDR'
+-const physical = computed(() => (props.config.display_devices || []).filter((d) => !/FRIENDLY NAME:\s*Zako HDR/i.test(String(d?.data || ''))).map((d) => {
++const physical = computed(() => (props.config.display_devices || []).filter((d) => !/FRIENDLY NAME:\s*Zako\s*HDR/i.test(String(d?.data || ''))).map((d) => {
+   const [info] = vddPhysicalDisplays({ display_devices: [d] })
+   return { id: d.device_id, name: info?.name || String(d.device_id), gdi: gdiNameOf(d.data), primary: /DEVICE STATE:\s*PRIMARY/i.test(String(d.data || '')) }
+ }))
 @@ -32,14 +32,14 @@ const chosen = computed({
  const modeTarget = computed(() => modeTargetOf(chosen.value, physical.value))
  const target = computed(() => modeTarget.value?.gdi || '')
  const live = useDisplayLive(() => target.value)
 -const { model: modeModel, resolutions: modeResolutions, refreshes: modeRefreshes, state: modeState, error: modeError } = live
-+const { live: modeLive, model: modeModel, resolutions: modeResolutions, refreshes: modeRefreshes, state: modeState, error: modeError } = live
++const { live: modeLive, isVirtual: modeIsVirtual, scales: modeScales, model: modeModel, resolutions: modeResolutions, refreshes: modeRefreshes, state: modeState, error: modeError } = live
  live.load()
  const streamed = computed(() => !!props.session)
  const targetName = computed(() => modeTarget.value?.name || (chosen.value === 'auto' || chosen.value === 'virtual' ? x.value.display.auto : ''))
- const sizeOf = (id) => (id === chosen.value && modeModel.value.resolution ? modeModel.value.resolution : '')
+-const sizeOf = (id) => (id === chosen.value && modeModel.value.resolution ? modeModel.value.resolution : '')
++const sizeOf = (id) => (id === chosen.value && modeModel.value.resolution && (id !== 'virtual' || modeIsVirtual.value || store.summary.value.active) ? modeModel.value.resolution : '')
  const cards = computed(() => [
    { id: 'auto', kind: 'auto', title: x.value.display.auto, text: x.value.display.autoText, size: sizeOf('auto') },
 -  ...(windows.value ? [{ id: 'virtual', kind: 'virtual', title: x.value.display.virtual, text: store.summary.value.active === null ? '' : store.summary.value.active ? x.value.display.virtualOn : x.value.display.virtualOff, size: sizeOf('virtual') }] : []),
@@ -287,11 +318,13 @@ index 29de129..44ec639 100644
        <MItem :icon="privacyEnabled ? 'wallpaper' : 'dark_mode'" wrap :title="privacyEnabled ? t('config.vdd_privacy_setup') : t('config.screenoff_card_title')" :text="screenoffReady ? t('config.screenoff_status_ready') : t('config.screenoff_status_todo')">
          <template #trail>
            <MInfo v-if="privacyEnabled" :text="t('config.vdd_privacy_screen_desc')" />
-@@ -134,14 +129,14 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+@@ -133,15 +128,15 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+ 
    <MSection :title="x.sections.output.mode">
      <MModeCard
-       v-model="modeModel" :resolutions="modeResolutions" :refreshes="modeRefreshes" :scales="SCALES" :target="targetName" :streaming="streamed"
+-      v-model="modeModel" :resolutions="modeResolutions" :refreshes="modeRefreshes" :scales="SCALES" :target="targetName" :streaming="streamed"
 -      :live="live.live" :state="modeState" :error="modeError" :locale="locale" data-cfg="display_mode" @apply="live.apply"
++      v-model="modeModel" :resolutions="modeResolutions" :refreshes="modeRefreshes" :scales="modeScales" :target="targetName" :streaming="streamed"
 +      :live="modeLive" :state="modeState" :error="modeError" :locale="locale" data-cfg="display_mode" @apply="live.apply"
      />
      <MGroup>

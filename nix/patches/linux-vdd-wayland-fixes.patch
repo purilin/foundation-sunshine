@@ -1,5 +1,5 @@
 diff --git a/src/confighttp/diagnostics.cpp b/src/confighttp/diagnostics.cpp
-index 02d3982..645aec8 100644
+index 02d3982..cb1e96e 100644
 --- a/src/confighttp/diagnostics.cpp
 +++ b/src/confighttp/diagnostics.cpp
 @@ -45,6 +45,7 @@
@@ -10,15 +10,20 @@ index 02d3982..645aec8 100644
  #ifdef _WIN32
    #include "src/platform/windows/mic_write.h"
    #include "src/platform/windows/misc.h"
-@@ -293,8 +294,13 @@ namespace confighttp::diagnostics {
+@@ -293,8 +294,18 @@ namespace confighttp::diagnostics {
        std::string why;
        for (const auto &[key, value] : request->parse_query_string())
          if (key == "reason") why = value;
 -      // We may not return from this call
 -      platf::restart(why);
-+      // Acknowledge the HTTP request before tearing down the server so the
-+      // WebUI does not see a dropped connection as a failed restart.
-+      response->write(web::StatusCode::ok, "{\"status\":true}");
++      static std::atomic<bool> restarting { false };
++      web::CaseInsensitiveMultimap headers;
++      headers.emplace("Content-Type", "application/json");
++      headers.emplace("Cache-Control", "no-store");
++      response->write(web::StatusCode::ok, "{\"status\":true}", headers);
++      if (restarting.exchange(true)) {
++        return;
++      }
 +      std::thread([why = std::move(why)]() {
 +        std::this_thread::sleep_for(std::chrono::milliseconds(150));
 +        platf::restart(why);
@@ -27,24 +32,64 @@ index 02d3982..645aec8 100644
  
      void
 diff --git a/src/display_device/parsed_config.cpp b/src/display_device/parsed_config.cpp
-index 2e658d2..3ef2bff 100644
+index 2e658d2..2773905 100644
 --- a/src/display_device/parsed_config.cpp
 +++ b/src/display_device/parsed_config.cpp
-@@ -399,7 +399,7 @@ namespace display_device {
+@@ -7,6 +7,9 @@
+ // local includes
+ #include "display_device.h"
+ #include "parsed_config.h"
++#ifndef _WIN32
++  #include "vdd_utils.h"
++#endif
+ #include "src/config.h"
+ #include "src/globals.h"
+ #include "src/logging.h"
+@@ -399,7 +402,7 @@ namespace display_device {
      // The fork client marks its "virtual display" option with a fixed
      // placeholder id; treat it (and the ZakoVDD friendly name) as an
      // explicit VDD request on Linux too.
 -    explicit_vdd = explicit_vdd || intent.device_id == ZAKO_DEVICE_ID || intent.device_id == ZAKO_NAME;
-+    explicit_vdd = explicit_vdd || intent.device_id == VDD_NAME || intent.device_id == ZAKO_DEVICE_ID || intent.device_id == ZAKO_NAME;
++    explicit_vdd = explicit_vdd || vdd_utils::is_vdd_display_alias(intent.device_id);
  #endif
      if (explicit_vdd) {
        intent.target = display_intent_t::target_e::vdd;
 diff --git a/src/display_device/vdd_utils.cpp b/src/display_device/vdd_utils.cpp
-index f3f7193..8677ae3 100644
+index f3f7193..bb4ba18 100644
 --- a/src/display_device/vdd_utils.cpp
 +++ b/src/display_device/vdd_utils.cpp
-@@ -1674,34 +1674,60 @@ namespace display_device::vdd_utils {
+@@ -1032,6 +1032,7 @@ namespace display_device {
+ #endif
+ 
+ #include <algorithm>
++#include <cctype>
+ #include <cstdlib>
+ #include <cstring>
+ #include <filesystem>
+@@ -1043,6 +1044,7 @@ namespace display_device {
+ 
+ #include "src/config.h"
+ #include "src/display_device/display_device.h"
++#include "src/globals.h"
+ #include "src/logging.h"
+ #include "src/platform/common.h"
+ #include "src/platform/linux/compositor_output.h"
+@@ -1672,36 +1674,65 @@ namespace display_device::vdd_utils {
+      *          compositor to react. A slow probe of our own must never arm the
+      *          cooldown that hides the compositor's answer for the next 20 s.
       */
++    struct compositor_probe_caps_t {
++      bool observable { false };
++      bool avoid_crtc_steal { false };
++    };
++
++    compositor_probe_caps_t
++    compositor_probe_caps() {
++      const bool kscreen = platf::kscreen::session_supports_kscreen();
++      const bool wlr = !kscreen && platf::wlr_randr::session_supports_wlr_randr();
++      return { kscreen || wlr, kscreen };
++    }
++
      compositor_probe_e
      probe_compositor_connector(const std::string &connector) {
 -      if (!platf::kscreen::session_supports_kscreen() || !platf::kscreen::probe_allowed(true)) {
@@ -94,9 +139,9 @@ index f3f7193..8677ae3 100644
 -      while (std::getline(stream, line)) {
 -        if (line.rfind("Output:", 0) != 0) {
 -          continue;
-+      if (platf::compositor_output::tool_available("wlr-randr")) {
-+        const auto result = run_logged("wlr-randr", std::chrono::milliseconds { 2000 });
-+        if (result.exit_code != 0) {
++      if (platf::wlr_randr::session_supports_wlr_randr()) {
++        const auto state = platf::wlr_randr::query(platf::wlr_randr::kProbeTimeout);
++        if (state.heads.empty()) {
 +          return compositor_probe_e::unavailable;
          }
 -        std::istringstream fields { line };
@@ -104,17 +149,8 @@ index f3f7193..8677ae3 100644
 -        fields >> tag >> index >> name;
 -        if (name == connector) {
 -          return compositor_probe_e::seen;
-+
-+        std::istringstream stream { result.output };
-+        std::string line;
-+        while (std::getline(stream, line)) {
-+          if (line.empty() || line[0] == ' ' || line[0] == '\t') {
-+            continue;
-+          }
-+          std::istringstream fields { line };
-+          std::string name;
-+          fields >> name;
-+          if (name == connector) {
++        for (const auto &head : state.heads) {
++          if (head.name == connector) {
 +            return compositor_probe_e::seen;
 +          }
          }
@@ -126,59 +162,266 @@ index f3f7193..8677ae3 100644
      }
  
      /**
-@@ -1734,7 +1760,7 @@ namespace display_device::vdd_utils {
+@@ -1734,7 +1765,7 @@ namespace display_device::vdd_utils {
       */
      compositor_wait_t
      wait_for_compositor_output(const std::string &connector, const std::string &card, std::chrono::milliseconds timeout) {
 -      if (!platf::kscreen::session_supports_kscreen()) {
-+      if (!platf::kscreen::session_supports_kscreen() && !platf::compositor_output::tool_available("wlr-randr")) {
++      if (!compositor_probe_caps().observable) {
          return {};
        }
  
-@@ -2737,7 +2763,7 @@ namespace display_device::vdd_utils {
+@@ -2488,6 +2519,24 @@ namespace display_device::vdd_utils {
+     }
+   }  // namespace
+ 
++  bool
++  is_vdd_display_alias(std::string_view display_name) {
++    if (display_name.empty()) {
++      return false;
++    }
++    if (display_name == VDD_NAME || display_name == ZAKO_NAME || display_name == ZAKO_DEVICE_ID) {
++      return true;
++    }
++    std::string norm;
++    norm.reserve(display_name.size());
++    for (unsigned char ch : display_name) {
++      if (!std::isspace(ch)) {
++        norm.push_back(static_cast<char>(std::tolower(ch)));
++      }
++    }
++    return norm == "zakohdr";
++  }
++
+   std::string
+   live_virtual_display_connector() {
+     std::lock_guard lock { state_mutex };
+@@ -2737,11 +2786,11 @@ namespace display_device::vdd_utils {
      // not be raced with a master steal. The observable compositor gets woken
      // explicitly, because it ignores the connector-level event the cycle
      // emits (see notify_compositor).
 -    const bool compositor_observable = platf::kscreen::session_supports_kscreen();
-+    const bool compositor_observable = platf::kscreen::session_supports_kscreen() || platf::compositor_output::tool_available("wlr-randr");
++    const auto probe_caps = compositor_probe_caps();
      const auto compositor_wait = wait_for_compositor_output(
-       connector, card, compositor_observable ? kCompositorSurfaceBudget : std::chrono::milliseconds { 2500 });
+-      connector, card, compositor_observable ? kCompositorSurfaceBudget : std::chrono::milliseconds { 2500 });
++      connector, card, probe_caps.avoid_crtc_steal ? kCompositorSurfaceBudget : std::chrono::milliseconds { 2500 });
      bool compositor_live = compositor_wait.seen;
-@@ -3124,7 +3150,7 @@ namespace display_device::vdd_utils {
+-    if (!compositor_live && !compositor_observable && !connector_has_crtc(card, connector)) {
++    if (!compositor_live && !probe_caps.avoid_crtc_steal && !connector_has_crtc(card, connector)) {
+       force_crtc_assignment("/dev/dri/" + card, connector);
+     }
+     enable_output_via_compositor(connector);
+@@ -3124,16 +3173,17 @@ namespace display_device::vdd_utils {
      // compositor mid-activation fails its atomic commit and it drops the output
      // for good. Compositor first; the steal only exists for compositors that
      // cannot be observed at all.
 -    const bool compositor_observable = platf::kscreen::session_supports_kscreen();
-+    const bool compositor_observable = platf::kscreen::session_supports_kscreen() || platf::compositor_output::tool_available("wlr-randr");
++    const auto probe_caps = compositor_probe_caps();
++    const bool compositor_observable = probe_caps.observable;
      // Re-notification and the generous budget both live inside the wait: a
      // status-forced connector takes seconds to surface while the compositor
      // re-enumerates, and a single lost or coalesced card event used to cost the
-@@ -3156,6 +3182,7 @@ namespace display_device::vdd_utils {
+     // whole connector.
+-    auto compositor_wait = wait_for_compositor_output(
+-      connector, card, compositor_observable ? kCompositorSurfaceBudget : std::chrono::milliseconds { 2500 });
++    const auto wait_budget = probe_caps.avoid_crtc_steal ? kCompositorSurfaceBudget : std::chrono::milliseconds { 2500 };
++    auto compositor_wait = wait_for_compositor_output(connector, card, wait_budget);
+     bool crtc_assigned = connector_has_crtc(card, connector);
+ 
+-    if (!compositor_wait.seen && !compositor_observable && !crtc_assigned) {
++    if (!compositor_wait.seen && !probe_caps.avoid_crtc_steal && !crtc_assigned) {
+       for (int attempt = 0; attempt < 4 && !crtc_assigned; ++attempt) {
+         force_crtc_assignment("/dev/dri/" + card, connector);
+         enable_output_via_compositor(connector);
+@@ -3148,7 +3198,7 @@ namespace display_device::vdd_utils {
+         // activation of this connector event. Recycling the connector hands
+         // it a fresh attempt; the EDID override survives the cycle.
+         const auto recycled_wait = wait_for_compositor_output(connector, card, std::chrono::milliseconds { 1000 });
+-        compositor_wait.seen = recycled_wait.seen;
++        compositor_wait = recycled_wait;
+         if (!compositor_wait.seen) {
+           BOOST_LOG(warning) << "vdd: recycling "sv << connector
+                              << " so the compositor retries its activation"sv;
+@@ -3156,8 +3206,9 @@ namespace display_device::vdd_utils {
            wait_for_status(status_path, "disconnected", 10, std::chrono::milliseconds { 200 });
            write_text_file(status_path, "on");
            wait_for_status(status_path, "connected", 10, std::chrono::milliseconds { 300 });
 +          notify_compositor(card);
            const auto retry_wait = wait_for_compositor_output(connector, card, std::chrono::milliseconds { 2500 });
-           compositor_wait.seen = retry_wait.seen;
+-          compositor_wait.seen = retry_wait.seen;
++          compositor_wait = retry_wait;
          }
+       }
+     }
+@@ -3189,8 +3240,8 @@ namespace display_device::vdd_utils {
+           // missing answer.
+           BOOST_LOG(warning) << "vdd: could not get an answer from the compositor about "sv << connector
+                              << " within "sv
+-                             << std::chrono::duration_cast<std::chrono::seconds>(kCompositorSurfaceBudget).count()
+-                             << "s; continuing with the DRM-level connector state"sv;
++                             << std::chrono::duration_cast<std::chrono::milliseconds>(wait_budget).count()
++                             << "ms; continuing with the DRM-level connector state"sv;
+         }
+         if (crtc_assigned) {
+           enable_output_via_compositor(connector);
+diff --git a/src/display_device/vdd_utils.h b/src/display_device/vdd_utils.h
+index e4645d1..7e0302e 100644
+--- a/src/display_device/vdd_utils.h
++++ b/src/display_device/vdd_utils.h
+@@ -67,6 +67,14 @@ namespace display_device::vdd_utils {
+   std::string
+   live_virtual_display_connector();
+ 
++  /**
++   * @brief Return true if @p display_name refers to the virtual display alias
++   *        (VDD_NAME "ZakoHDR", ZAKO_NAME "Zako HDR", ZAKO_DEVICE_ID "23172",
++   *        or case/whitespace variants of "ZakoHDR").
++   */
++  bool
++  is_vdd_display_alias(std::string_view display_name);
++
+   /**
+    * @brief DRM node name (e.g. "card1") owning the live virtual output, or empty
+    *        when none is active.
+diff --git a/src/platform/linux/audio.cpp b/src/platform/linux/audio.cpp
+index d563a5d..7702b8d 100644
+--- a/src/platform/linux/audio.cpp
++++ b/src/platform/linux/audio.cpp
+@@ -436,6 +436,7 @@ namespace platf {
+               BOOST_LOG(error) << "Couldn't get pulseaudio sink info: "sv << pa_strerror(pa_context_errno(ctx));
+ 
+               alarm->ring(-1);
++              return;
+             }
+ 
+             alarm->ring(0);
+@@ -646,10 +647,17 @@ namespace platf {
+             return;
+           }
+ 
+-          monitor_name = sink_info->monitor_source_name;
++          if (sink_info->monitor_source_name) {
++            monitor_name = sink_info->monitor_source_name;
++          }
+         };
+ 
+         op_t sink_op { pa_context_get_sink_info_by_name(ctx.get(), sink_name.c_str(), cb<pa_sink_info *>, &sink_f) };
++        if (!sink_op) {
++          BOOST_LOG(error) << "Failed to query pulseaudio sink info for ["sv << sink_name
++                           << "]: "sv << pa_strerror(pa_context_errno(ctx.get()));
++          return monitor_name;
++        }
+ 
+         alarm->wait();
+         // No need to check status. If it failed just return default name.
 diff --git a/src/platform/linux/display_device.cpp b/src/platform/linux/display_device.cpp
-index 58a8ec8..53bc334 100644
+index 58a8ec8..7bb057d 100644
 --- a/src/platform/linux/display_device.cpp
 +++ b/src/platform/linux/display_device.cpp
-@@ -1471,7 +1471,7 @@ namespace display_device {
+@@ -1471,7 +1471,8 @@ namespace display_device {
      // acceptance instead of demanding an exact rate.
      constexpr double k_refresh_tolerance_hz = 1.0;
      // What "the requested mode, no substitution" means for the strict retry.
 -    constexpr double k_exact_refresh_tolerance_hz = 0.001;
 +    constexpr double k_exact_refresh_tolerance_hz = 0.05;
++    constexpr double k_kscreen_integer_rate_epsilon_hz = 0.001;
  
      const auto refresh_hz_of = [](const refresh_rate_t &rate) {
        return rate.denominator == 0 ? 0.0 : static_cast<double>(rate.numerator) / static_cast<double>(rate.denominator);
+@@ -1639,7 +1640,7 @@ namespace display_device {
+       // form, so integral refreshes go by rate and fractional ones (e.g.
+       // 59.94) only by their mode id.
+       std::vector<std::string> attempts;
+-      if (std::fabs(best->refresh - std::round(best->refresh)) < k_exact_refresh_tolerance_hz) {
++      if (std::fabs(best->refresh - std::round(best->refresh)) < k_kscreen_integer_rate_epsilon_hz) {
+         attempts.push_back(std::to_string(best->width) + "x" + std::to_string(best->height) + "@" +
+                            std::to_string(static_cast<long long>(std::llround(best->refresh))));
+       }
+diff --git a/src/platform/linux/input/inputtino.cpp b/src/platform/linux/input/inputtino.cpp
+index 7add901..3b8e69b 100644
+--- a/src/platform/linux/input/inputtino.cpp
++++ b/src/platform/linux/input/inputtino.cpp
+@@ -185,7 +185,8 @@ namespace platf {
+     caps |= platform_caps::pen_touch;
+ 
+     // We support controller touchpad input only when emulating the PS5 controller
+-    if (config::input.gamepad == "ds5"sv || config::input.gamepad == "auto"sv) {
++    if ((config::input.gamepad == "ds5"sv || config::input.gamepad == "auto"sv) &&
++        ::access("/dev/uhid", W_OK) == 0) {
+       caps |= platform_caps::controller_touch;
+     }
+ 
+diff --git a/src/platform/linux/kmsgrab.cpp b/src/platform/linux/kmsgrab.cpp
+index 9e0b1cf..aa71582 100644
+--- a/src/platform/linux/kmsgrab.cpp
++++ b/src/platform/linux/kmsgrab.cpp
+@@ -462,6 +462,9 @@ namespace platf {
+       int
+       get_crtc_index_by_id(std::uint32_t crtc_id) {
+         auto resources = res();
++        if (!resources) {
++          return -1;
++        }
+         for (int i = 0; i < resources->count_crtcs; i++) {
+           if (resources->crtcs[i] == crtc_id) {
+             return i;
+@@ -514,7 +517,7 @@ namespace platf {
+       handleFD(std::uint32_t handle) {
+         file_t fb_fd;
+ 
+-        auto status = drmPrimeHandleToFD(fd.el, handle, 0 /* flags */, &fb_fd.el);
++        auto status = drmPrimeHandleToFD(fd.el, handle, DRM_CLOEXEC, &fb_fd.el);
+         if (status) {
+           return {};
+         }
+@@ -991,7 +994,12 @@ namespace platf {
+           }
+         }
+ 
+-        BOOST_LOG(error) << "Couldn't find monitor ["sv << monitor_index << ']';
++        if (!target_connector.empty()) {
++          BOOST_LOG(error) << "Couldn't find monitor ["sv << target_connector << ']';
++        }
++        else {
++          BOOST_LOG(error) << "Couldn't find monitor ["sv << monitor_index << ']';
++        }
+         return -1;
+ 
+       // Neatly break from nested for loop
+@@ -1073,6 +1081,9 @@ namespace platf {
+         }
+ 
+         plane_t plane = drmModeGetPlane(card.fd.el, cursor_plane_id);
++        if (!plane) {
++          return;
++        }
+ 
+         std::optional<std::int32_t> prop_crtc_x;
+         std::optional<std::int32_t> prop_crtc_y;
+@@ -1270,12 +1281,16 @@ namespace platf {
+         }
+ 
+         plane_t plane = drmModeGetPlane(card.fd.el, plane_id);
++        const int err = errno;
+         frame_timestamp = std::chrono::steady_clock::now();
+ 
+-        if (plane) {
+-          observe_scanout(plane->fb_id);
++        if (!plane) {
++          BOOST_LOG(warning) << "Couldn't get drm plane ["sv << plane_id << "]: "sv << strerror(err);
++          return capture_e::timeout;
+         }
+ 
++        observe_scanout(plane->fb_id);
++
+         auto fb = card.fb(plane.get());
+         if (!fb) {
+           // This can happen if the display is being reconfigured while streaming
 diff --git a/src/platform/linux/misc.cpp b/src/platform/linux/misc.cpp
-index 7198a20..699c4eb 100644
+index 7198a20..d683df1 100644
 --- a/src/platform/linux/misc.cpp
 +++ b/src/platform/linux/misc.cpp
-@@ -407,25 +407,30 @@ namespace platf {
+@@ -407,25 +407,36 @@ namespace platf {
    void
    restart_on_exit() {
      char executable[PATH_MAX];
@@ -192,7 +435,10 @@ index 7198a20..699c4eb 100644
 +      // Prefer the absolute launcher path (e.g. NixOS security.wrappers
 +      // /run/wrappers/bin/foundation-sunshine) so file capabilities and
 +      // package upgrades survive an in-place restart.
-+      std::snprintf(executable, sizeof(executable), "%s", launcher);
++      int written = std::snprintf(executable, sizeof(executable), "%s", launcher);
++      if (written < 0 || static_cast<std::size_t>(written) >= sizeof(executable)) {
++        _exit(EXIT_FAILURE);
++      }
      }
 -    executable[len] = '\0';
 -
@@ -204,13 +450,14 @@ index 7198a20..699c4eb 100644
 -      const char *fallback = (argv && argv[0]) ? argv[0] : nullptr;
 -      if (!fallback || std::strchr(fallback, '/') == nullptr || access(fallback, X_OK) != 0) {
 -        BOOST_LOG(fatal) << "Cannot restart: executable ["sv << executable << "] is gone and no usable fallback path"sv;
--        _exit(EXIT_FAILURE);
 +    else {
 +      ssize_t len = readlink("/proc/self/exe", executable, PATH_MAX - 1);
 +      if (len == -1) {
 +        BOOST_LOG(fatal) << "readlink() failed: "sv << errno;
-+        return;
-+      }
+         _exit(EXIT_FAILURE);
+       }
+-      BOOST_LOG(warning) << "Executable ["sv << executable << "] was replaced by an upgrade; restarting via ["sv << fallback << "]"sv;
+-      std::snprintf(executable, sizeof(executable), "%s", fallback);
 +      executable[len] = '\0';
 +
 +      if (access(executable, X_OK) != 0) {
@@ -219,10 +466,49 @@ index 7198a20..699c4eb 100644
 +          _exit(EXIT_FAILURE);
 +        }
 +        BOOST_LOG(warning) << "Executable ["sv << executable << "] was replaced by an upgrade; restarting via ["sv << launcher << "]"sv;
-+        std::snprintf(executable, sizeof(executable), "%s", launcher);
-       }
--      BOOST_LOG(warning) << "Executable ["sv << executable << "] was replaced by an upgrade; restarting via ["sv << fallback << "]"sv;
--      std::snprintf(executable, sizeof(executable), "%s", fallback);
++        int written = std::snprintf(executable, sizeof(executable), "%s", launcher);
++        if (written < 0 || static_cast<std::size_t>(written) >= sizeof(executable)) {
++          _exit(EXIT_FAILURE);
++        }
++      }
      }
  
      // ASIO doesn't use O_CLOEXEC, so we have to close all fds ourselves
+@@ -447,7 +458,7 @@ namespace platf {
+   restart(std::string_view /* reason */) {
+     // Gracefully clean up and restart ourselves instead of exiting
+     atexit(restart_on_exit);
+-    lifetime::exit_sunshine(0, true);
++    lifetime::exit_sunshine(EXIT_FAILURE, true);
+   }
+ 
+   int
+diff --git a/src/video.cpp b/src/video.cpp
+index bad5e9f..e108a7e 100644
+--- a/src/video.cpp
++++ b/src/video.cpp
+@@ -37,6 +37,9 @@ extern "C" {
+ #include "crash/crash.h"
+ #include "display_device/display_device.h"
+ #include "display_device/to_string.h"
++#ifndef _WIN32
++  #include "display_device/vdd_utils.h"
++#endif
+ #include "encoder_probe_guard.h"
+ #include "encoder_snapshot.h"
+ #include "globals.h"
+@@ -6048,6 +6051,14 @@ namespace video {
+       return -1;
+     }
+     auto probe_display_name = configured_display_name;
++#ifndef _WIN32
++    if (!target && display_device::vdd_utils::is_vdd_display_alias(probe_display_name) &&
++        display_device::vdd_utils::live_virtual_display_connector().empty()) {
++      BOOST_LOG(info) << "Startup encoder probe: virtual display ["sv << probe_display_name
++                      << "] is not active yet; probing with default physical display"sv;
++      probe_display_name.clear();
++    }
++#endif
+     if (probe_capture_override) {
+       // The Windows implementation enumerates all DXGI capture-ready outputs
+       // regardless of memory type, so one pass serves every encoder candidate.

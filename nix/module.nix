@@ -201,6 +201,7 @@ in
 
     # Virtual input (uinput) + DualSense/DualShock uhid udev rule.
     hardware.uinput.enable = true;
+    boot.kernelModules = [ "uhid" ];
     services.udev.packages = [ (pkg.unwrapped or pkg) ];
     services.udev.extraRules = ''
       KERNEL=="uhid", GROUP="input", MODE="0660", OPTIONS+="static_node=uhid", TAG+="uaccess"
