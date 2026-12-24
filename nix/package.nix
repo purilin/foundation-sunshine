@@ -329,6 +329,12 @@ stdenvNoCC.mkDerivation {
         chmod -R u+w "$out/$dir"
       fi
     done
+    # unwrapped's fixupPhase already moved lib/systemd/user -> share/systemd/user and left a symlink;
+    # drop that symlink so our own fixupPhase doesn't try to mv files out of the read-only unwrapped store path.
+    if [ -L "$out/lib/systemd/user" ]; then
+      rm -f "$out/lib/systemd/user"
+      rmdir "$out/lib/systemd" 2>/dev/null || true
+    fi
 
     # Wire the decoupled Vite WebUI output into share/sunshine/web.
     rm -rf "$out/share/sunshine/web"
