@@ -7,11 +7,14 @@
 let
   cfg = config.services.foundation-sunshine;
   basePkg = cfg.package;
-  pkg =
-    if cfg.cudaArchitectures != null && (basePkg.cudaSupport or false) then
-      basePkg.override { inherit (cfg) cudaArchitectures; }
-    else
-      basePkg;
+  pkgOverrides =
+    lib.optionalAttrs (cfg.cudaArchitectures != null && (basePkg.cudaSupport or false)) {
+      inherit (cfg) cudaArchitectures;
+    }
+    // lib.optionalAttrs (cfg.enableTray != (basePkg.enableTray or false)) {
+      inherit (cfg) enableTray;
+    };
+  pkg = if pkgOverrides != { } then basePkg.override pkgOverrides else basePkg;
   usingNvidia = lib.elem "nvidia" (config.services.xserver.videoDrivers or [ ]);
   hasPipeWire = config.services.pipewire.enable or false;
   hasPipeWirePulse = hasPipeWire && (config.services.pipewire.pulse.enable or false);
@@ -69,6 +72,17 @@ in
         Optional list of NVIDIA CUDA SM architectures to compile for (e.g. `["86"]` for RTX 30,
         `["89"]` for RTX 40, `["120"]` for RTX 50). Setting this to your single GPU architecture
         significantly reduces CUDA compilation time compared to the multi-arch default.
+      '';
+    };
+
+    enableTray = lib.mkOption {
+      type = lib.types.bool;
+      default = false;
+      description = ''
+        Build and link the Qt6 system tray icon (`SUNSHINE_ENABLE_TRAY`).
+        Disabled by default on NixOS Wayland to drop the Qt6/libnotify closure and avoid
+        `AT_SECURE=1` Qt plugin path issues under capability wrappers; `/api/tray/action`
+        and the Chrome WebUI launcher remain fully functional without it.
       '';
     };
 

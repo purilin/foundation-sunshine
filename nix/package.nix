@@ -54,8 +54,8 @@
   svt-av1,
   shaderc,
   vulkan-loader,
-  qt6,
-  libnotify,
+  qt6 ? null,
+  libnotify ? null,
   pipewire,
   miniupnpc,
   nlohmann_json,
@@ -75,6 +75,7 @@
     "89"
     "90"
   ],
+  enableTray ? false,
   enableLinuxUiUnavailablePatch ? true,
 }:
 let
@@ -186,8 +187,6 @@ let
       nlohmann_json
       openssl
       libopus
-      qt6.qtbase
-      qt6.qtsvg
       avahi
       libevdev
       libpulseaudio
@@ -218,10 +217,14 @@ let
       svt-av1
       vulkan-loader
       pipewire
-      libnotify
       systemdLibs
       libsecret
       libwebp
+    ]
+    ++ lib.optionals enableTray [
+      qt6.qtbase
+      qt6.qtsvg
+      libnotify
     ]
     ++ lib.optionals cudaSupport [
       cudaPackages.cuda_cudart
@@ -242,7 +245,7 @@ let
       (lib.cmakeBool "BOOST_USE_STATIC" false)
       (lib.cmakeBool "BUILD_DOCS" false)
       (lib.cmakeBool "BUILD_TESTS" false)
-      (lib.cmakeBool "SUNSHINE_ENABLE_TRAY" true)
+      (lib.cmakeBool "SUNSHINE_ENABLE_TRAY" enableTray)
       (lib.cmakeBool "SUNSHINE_REQUIRE_TRAY" false)
       (lib.cmakeBool "SUNSHINE_SYSTEM_WAYLAND_PROTOCOLS" false)
       (lib.cmakeBool "GLAD_SKIP_PIP_INSTALL" true)
@@ -305,10 +308,12 @@ stdenvNoCC.mkDerivation {
 
   nativeBuildInputs = [
     makeWrapper
+  ]
+  ++ lib.optionals enableTray [
     qt6.wrapQtAppsHook
   ];
 
-  buildInputs = [
+  buildInputs = lib.optionals enableTray [
     qt6.qtbase
     qt6.qtsvg
   ];
@@ -333,13 +338,13 @@ stdenvNoCC.mkDerivation {
 
   postFixup = ''
     makeWrapper "${unwrapped}/bin/sunshine" "$out/bin/sunshine" \
-      "''${qtWrapperArgs[@]}" \
+      ${lib.optionalString enableTray ''"''${qtWrapperArgs[@]}" \''}
       --prefix PATH : "${lib.makeBinPath [ wlr-randr xdg-utils ]}" \
       --set-default SUNSHINE_WEB_DIR "${ui}/build/assets/web/"
   '';
 
   passthru = {
-    inherit ui unwrapped cudaSupport;
+    inherit ui unwrapped cudaSupport enableTray;
   };
 
   meta = unwrapped.meta;
