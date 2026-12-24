@@ -253,8 +253,21 @@ index 11de569..e8a5470 100644
      <MGroup>
        <NvidiaVsyncCard :config="config" :platform="platform" />
      </MGroup>
+diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayModes.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayModes.vue
+index f585326..2fc9887 100644
+--- a/src_assets/common/assets/web/configs/tabs/display/DisplayModes.vue
++++ b/src_assets/common/assets/web/configs/tabs/display/DisplayModes.vue
+@@ -20,7 +20,7 @@ const setRates = (value) => { props.fps.splice(0, props.fps.length, ...value) }
+ </script>
+ 
+ <template>
+-  <MSection :title="x.sections.modes.policy">
++  <MSection :title="x.sections.modes.policy" description="跟随客户端＝按手机/Moonlight 请求切换；保持当前＝不动电脑现有模式；手动指定＝固定为你填写的值">
+     <MGroup>
+       <MItem data-cfg="resolution_change" :title="$tp('config.resolution_change')" icon="aspect_ratio" stack>
+         <template #control><MSeg v-model="resolutionRule" block :label="$tp('config.resolution_change')" :options="rules" /></template>
 diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
-index 29de129..e542cdf 100644
+index 29de129..884d3e6 100644
 --- a/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
 +++ b/src_assets/common/assets/web/configs/tabs/display/DisplayOutput.vue
 @@ -20,7 +20,7 @@ const store = useVddSettings()
@@ -284,7 +297,7 @@ index 29de129..e542cdf 100644
    ...physical.value.map((d) => ({ id: d.id, kind: 'physical', title: d.name, text: d.gdi.replace(/^\\\\\.\\/, ''), primary: d.primary, size: sizeOf(d.id) })),
  ])
  
-@@ -99,28 +99,23 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+@@ -99,28 +99,24 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
  
  <template>
    <MSection :title="x.sections.output.target">
@@ -296,6 +309,7 @@ index 29de129..e542cdf 100644
 -      <CfgField :config="config" k="output_name" label="config.output_name_unix" help="config.output_name_desc_unix" placeholder="0" />
 -    </MGroup>
 +    <MDisplayCards v-model="chosen" data-cfg="output_name" :label="$t(windows ? 'config.output_name_windows' : 'config.output_name_unix')" :items="cards" :primary-label="x.display.primary" />
++    <MFooter v-if="!windows">{{ chosen === 'virtual' ? '当前已选中虚拟显示器（ZakoHDR）：每次连接会自动创建，位置、缩放与方向请在「虚拟显示器」页统一调整。' : chosen === 'auto' ? '当前为自动选择：优先捕获当前主物理屏，不自动创建虚拟显示器。' : `当前已固定捕获：${chosen}` }}</MFooter>
 +    <MFooter v-if="windows && !physical.length">{{ x.display.noneFound }}</MFooter>
    </MSection>
  
@@ -318,9 +332,12 @@ index 29de129..e542cdf 100644
        <MItem :icon="privacyEnabled ? 'wallpaper' : 'dark_mode'" wrap :title="privacyEnabled ? t('config.vdd_privacy_setup') : t('config.screenoff_card_title')" :text="screenoffReady ? t('config.screenoff_status_ready') : t('config.screenoff_status_todo')">
          <template #trail>
            <MInfo v-if="privacyEnabled" :text="t('config.vdd_privacy_screen_desc')" />
-@@ -133,15 +128,15 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+@@ -131,10 +127,10 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+     </MGroup>
+   </MSection>
  
-   <MSection :title="x.sections.output.mode">
+-  <MSection :title="x.sections.output.mode">
++  <MSection v-if="windows" :title="x.sections.output.mode">
      <MModeCard
 -      v-model="modeModel" :resolutions="modeResolutions" :refreshes="modeRefreshes" :scales="SCALES" :target="targetName" :streaming="streamed"
 -      :live="live.live" :state="modeState" :error="modeError" :locale="locale" data-cfg="display_mode" @apply="live.apply"
@@ -329,31 +346,23 @@ index 29de129..e542cdf 100644
      />
      <MGroup>
        <CfgSwitch :config="config" k="variable_refresh_rate" def="disabled" />
-     </MGroup>
-   </MSection>
- 
--  <MSection v-if="windows" :title="x.sections.output.headless">
-+  <MSection :title="x.sections.output.headless">
-     <MGroup>
-       <MSwitchItem v-model="headless" data-cfg="vdd_headless_create" icon="desktop_access_disabled" :title="$t('config.vdd_headless_create')" :text="x.headless.text" :disabled="!store.canSaveProtected || !!store.busy.vdd_headless_create" />
-     </MGroup>
-@@ -159,6 +154,11 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
+@@ -159,6 +155,11 @@ const open = ref(['display_devices', 'capture_target', 'window_title'].includes(
        <MItem v-if="!physical.length" icon="monitor" :title="x.display.noneFound" plain />
      </MGroup>
    </MExpander>
 +  <MExpander v-else v-model:open="open" :title="x.sections.output.advanced">
 +    <MGroup>
-+      <CfgField :config="config" k="output_name" label="config.output_name_unix" help="config.output_name_desc_unix" placeholder="0" />
++      <CfgField :config="config" k="output_name" label="config.output_name_unix" help="手动指定 DRM 连接器名（如 DP-3）或留空自动；与上方显示器卡片是同一项设置。" placeholder="留空自动" />
 +    </MGroup>
 +  </MExpander>
  
    <MSnackbar v-model="screenoffSnack" :message="privacyEnabled ? t('config.vdd_privacy_applied') : t('config.screenoff_applied')" />
  </template>
 diff --git a/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue b/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
-index 780ea6c..d790fe8 100644
+index 780ea6c..95493b6 100644
 --- a/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
 +++ b/src_assets/common/assets/web/configs/tabs/display/DisplayVirtual.vue
-@@ -1,56 +1,593 @@
+@@ -1,56 +1,598 @@
  <script setup>
 -import { computed, onMounted, ref } from 'vue'
 +import { computed, onMounted, onUnmounted, ref } from 'vue'
@@ -391,23 +400,15 @@ index 780ea6c..d790fe8 100644
  })
  const keep = computed({ get: () => vddOn(store.config.value?.vdd_keep_enabled), set: (value) => store.set({ vdd_keep_enabled: value }) })
  const headless = computed({ get: () => vddOn(store.config.value?.vdd_headless_create), set: (value) => store.set({ vdd_headless_create: value }) })
-+const autoCreateOnConnect = computed({
-+  get: () => props.config?.output_name === VDD_OUTPUT,
-+  set: (enabled) => {
-+    if (enabled) {
-+      props.config.output_name = VDD_OUTPUT
-+      if (!props.config.resolution_change || props.config.resolution_change === 'disabled') {
-+        props.config.resolution_change = 'automatic'
-+      }
-+      if (!props.config.refresh_rate_change || props.config.refresh_rate_change === 'disabled') {
-+        props.config.refresh_rate_change = 'automatic'
-+      }
-+    }
-+    else if (props.config?.output_name === VDD_OUTPUT) {
-+      props.config.output_name = ''
-+    }
-+  },
-+})
++const isVddDefaultOutput = computed(() => props.config?.output_name === VDD_OUTPUT)
++function setVddAsDefaultOutput(enabled) {
++  if (enabled) {
++    props.config.output_name = VDD_OUTPUT
++  }
++  else if (props.config?.output_name === VDD_OUTPUT) {
++    props.config.output_name = ''
++  }
++}
 +
  async function act(action) {
    busy.value = true
@@ -666,6 +667,7 @@ index 780ea6c..d790fe8 100644
 +    }
 +  }
 +  catch (err) {
++    layoutMessage.value = ''
 +    layoutError.value = String(err?.message || err || '读取显示布局失败')
 +  }
 +  finally {
@@ -700,9 +702,16 @@ index 780ea6c..d790fe8 100644
 +    }
 +    const res = await apiJson('/api/display/layout', { method: 'POST', body: payload })
 +    if (res?.status) {
-+      layoutMessage.value = res.applied
-+        ? '已应用布局并记住虚拟屏位置、缩放与方向'
-+        : '已记住虚拟屏位置、缩放与方向，下次客户端连接创建虚拟屏时自动生效'
++      const warns = Array.isArray(res?.warnings) ? res.warnings.filter(Boolean) : []
++      if (warns.length) {
++        layoutError.value = `合成器未完全采纳本次参数：${warns.join('；')}`
++        layoutMessage.value = res.saved ? '已记住你的设置，下次创建虚拟屏时会重试应用。' : ''
++      }
++      else {
++        layoutMessage.value = res.applied
++          ? '已应用布局并记住虚拟屏位置、缩放与方向'
++          : '已记住虚拟屏位置、缩放与方向，下次客户端连接创建虚拟屏时自动生效'
++      }
 +      await loadLayout(false)
 +    }
 +    else {
@@ -746,13 +755,19 @@ index 780ea6c..d790fe8 100644
        :status-text="status.vddStatus.value.status_text" :locale="locale" @install="install" @recheck="status.refreshVddStatus" @create="act('vdd_create')" @close="act('vdd_destroy')"
      />
      <MGroup>
-+      <MSwitchItem
-+        v-model="autoCreateOnConnect"
+-      <MSwitchItem v-model="headless" icon="desktop_access_disabled" :title="x.device.headless" :disabled="!store.canSaveProtected || !!store.busy.vdd_headless_create" />
++      <MItem
 +        icon="cast_connected"
-+        title="客户端连接时自动创建虚拟显示器"
-+        text="开启后将自动按客户端请求的分辨率与刷新率创建虚拟屏，断开时自动清理"
-+      />
-       <MSwitchItem v-model="headless" icon="desktop_access_disabled" :title="x.device.headless" :disabled="!store.canSaveProtected || !!store.busy.vdd_headless_create" />
++        title="当前默认串流目标"
++        :text="isVddDefaultOutput ? '虚拟显示器（ZakoHDR）：连接时自动创建，断开后自动清理' : '物理显示器 / 自动（不会自动创建虚拟屏）'"
++      >
++        <template #trail>
++          <MButton size="sm" variant="tonal" @click="setVddAsDefaultOutput(!isVddDefaultOutput)">
++            {{ isVddDefaultOutput ? '切回物理屏' : '设为虚拟屏' }}
++          </MButton>
++        </template>
++      </MItem>
++      <MSwitchItem v-if="!isLinux" v-model="headless" icon="desktop_access_disabled" :title="x.device.headless" :disabled="!store.canSaveProtected || !!store.busy.vdd_headless_create" />
        <CfgSwitch :config="config" k="vdd_reuse" def="disabled" />
      </MGroup>
    </MSection>
@@ -822,7 +837,7 @@ index 780ea6c..d790fe8 100644
 +
 +      <MBanner v-if="layoutMessage" tone="info" icon="check_circle">{{ layoutMessage }}</MBanner>
 +      <MBanner v-if="layoutError" tone="warn" icon="warning">{{ layoutError }}</MBanner>
-+      <MBanner v-if="vddDiag && vddDiag.debugfs_accessible === false" tone="warn" icon="warning">
++      <MBanner v-if="vddDiag && vddDiag.debugfs_accessible === false && !store.summary.value.active && !layoutOutputs.some((o) => o.is_virtual && !o.is_preview)" tone="warn" icon="warning">
 +        {{ vddDiag.debugfs_error === 'missing'
 +          ? '未检测到 /sys/kernel/debug/dri（debugfs 未挂载），Linux 虚拟显示器暂无法注入 EDID。'
 +          : '无法访问 /sys/kernel/debug/dri（权限不足或内核开启了 Secure Boot / Lockdown），Linux 虚拟显示器可能无法创建。' }}
@@ -841,9 +856,9 @@ index 780ea6c..d790fe8 100644
 -      <MItem action icon="aspect_ratio" :title="x.device.links.modes" @click="go('modes')" />
 -      <MItem action icon="hdr_on" :title="x.device.links.calibration" @click="go('hdr')" />
 -      <MItem action icon="format_size" :title="x.device.links.scaling" @click="go('output')" />
-+      <MItem icon="aspect_ratio" :title="x.device.links.modes" :text="x.device.links.modesText" clickable @click="go('modes')" />
-+      <MItem icon="brightness_6" :title="x.device.links.calibration" :text="x.device.links.calibrationText" clickable @click="go('hdr')" />
-+      <MItem icon="zoom_out_map" :title="x.device.links.scaling" :text="x.device.links.scalingText" clickable @click="go('output')" />
++      <MItem icon="aspect_ratio" :title="x.device.links.modes" text="设置跟随客户端（手机）还是固定电脑分辨率与刷新率" clickable @click="go('modes')" />
++      <MItem v-if="!isLinux" icon="brightness_6" :title="x.device.links.calibration" :text="x.device.links.calibrationText" clickable @click="go('hdr')" />
++      <MItem icon="monitor" title="目标显示器与断开策略" text="选择物理屏或虚拟屏，以及最后一台客户端断开时的处理方式" clickable @click="go('output')" />
      </MGroup>
    </MSection>
  </template>

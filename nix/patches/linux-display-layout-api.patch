@@ -1,5 +1,5 @@
 diff --git a/src/confighttp/diagnostics.cpp b/src/confighttp/diagnostics.cpp
-index 542970a..02d3982 100644
+index 542970a..f77de34 100644
 --- a/src/confighttp/diagnostics.cpp
 +++ b/src/confighttp/diagnostics.cpp
 @@ -22,6 +22,15 @@
@@ -18,24 +18,25 @@ index 542970a..02d3982 100644
  #ifdef _WIN32
    #include "src/spatial_audio/mat_capture_process.h"
  #endif
-@@ -628,22 +637,82 @@ namespace confighttp::diagnostics {
+@@ -628,22 +637,83 @@ namespace confighttp::diagnostics {
      }
  #endif
  
 +#if defined(__linux__)
 +    nlohmann::json
 +    collect_linux_vdd_diagnostics() {
-+      bool debugfs_accessible = false;
++      const auto vdd_status = display_device::vdd_utils::get_vdd_status();
++      bool debugfs_accessible = vdd_status.installed || vdd_status.monitor_active;
 +      std::string debugfs_error;
-+      if (::access("/sys/kernel/debug/dri", R_OK | X_OK) == 0) {
-+        debugfs_accessible = true;
-+      }
-+      else {
-+        const int err = errno;
-+        if (err == ENOENT) {
++      if (!debugfs_accessible) {
++        // Fallback probe only when elevated check reported unavailable, to classify ENOENT vs EACCES/EPERM.
++        if (::access("/sys/kernel/debug/dri", F_OK) == 0) {
++          debugfs_error = "permission_or_lockdown";
++        }
++        else if (errno == ENOENT) {
 +          debugfs_error = "missing";
 +        }
-+        else if (err == EACCES || err == EPERM) {
++        else if (errno == EACCES || errno == EPERM) {
 +          debugfs_error = "permission_or_lockdown";
 +        }
 +        else {
@@ -112,7 +113,7 @@ index 542970a..02d3982 100644
      }
  
  #ifdef _WIN32
-@@ -727,6 +796,398 @@ namespace confighttp::diagnostics {
+@@ -727,6 +797,449 @@ namespace confighttp::diagnostics {
        response->write(output.dump(), headers);
      }
  
@@ -134,7 +135,8 @@ index 542970a..02d3982 100644
 +
 +    bool
 +    is_valid_transform(const std::string &tr) {
-+      return tr == "normal" || tr == "90" || tr == "180" || tr == "270";
++      return tr == "normal" || tr == "90" || tr == "180" || tr == "270" ||
++             tr == "flipped" || tr == "flipped-90" || tr == "flipped-180" || tr == "flipped-270";
 +    }
 +
 +    bool
@@ -419,6 +421,16 @@ index 542970a..02d3982 100644
 +      }
 +
 +      // 2. Validate outputs and construct wlr-randr arguments.
++      struct requested_output_t {
++        std::string name;
++        int x { 0 };
++        int y { 0 };
++        bool has_scale { false };
++        double scale { 1.0 };
++        bool has_transform { false };
++        std::string transform;
++      };
++      std::vector<requested_output_t> requested_outputs;
 +      std::string args;
 +      if (body.contains("outputs") && body["outputs"].is_array() && !body["outputs"].empty()) {
 +        for (const auto &item : body["outputs"]) {
@@ -435,6 +447,10 @@ index 542970a..02d3982 100644
 +            send_response(response, nlohmann::json { { "status", false }, { "error", "Invalid output name or coordinates" } });
 +            return;
 +          }
++          requested_output_t req_out;
++          req_out.name = name;
++          req_out.x = x;
++          req_out.y = y;
 +          if (!args.empty()) {
 +            args += ' ';
 +          }
@@ -449,15 +465,21 @@ index 542970a..02d3982 100644
 +              send_response(response, nlohmann::json { { "status", false }, { "error", "Output scale must be between 0.5 and 4.0" } });
 +              return;
 +            }
++            req_out.has_scale = true;
++            req_out.scale = sc;
 +            args += " --scale " + format_scale_arg(sc);
 +          }
 +          if (item.contains("transform")) {
-+            if (!item["transform"].is_string() || !is_valid_transform(item["transform"].get<std::string>())) {
-+              send_response(response, nlohmann::json { { "status", false }, { "error", "Output transform must be normal, 90, 180, or 270" } });
++            const auto tr = item["transform"].is_string() ? item["transform"].get<std::string>() : std::string {};
++            if (!item["transform"].is_string() || !is_valid_transform(tr)) {
++              send_response(response, nlohmann::json { { "status", false }, { "error", "Invalid output transform" } });
 +              return;
 +            }
-+            args += " --transform " + item["transform"].get<std::string>();
++            req_out.has_transform = true;
++            req_out.transform = tr;
++            args += " --transform " + tr;
 +          }
++          requested_outputs.push_back(std::move(req_out));
 +        }
 +      }
 +
@@ -469,13 +491,16 @@ index 542970a..02d3982 100644
 +          apply_error = "wlr-randr is not available";
 +        }
 +        else {
++          BOOST_LOG(info) << "display layout: validating wlr-randr " << args;
 +          const auto dry = platf::wlr_randr::run(args + " --dryrun", platf::wlr_randr::kProbeTimeout);
 +          if (dry.exit_code != 0) {
++            BOOST_LOG(warning) << "display layout: wlr-randr --dryrun failed (" << dry.exit_code << "): " << dry.output;
 +            apply_error = dry.output.empty() ? "Compositor rejected layout (--dryrun failed)" : dry.output;
 +          }
 +          else {
 +            const auto res = platf::wlr_randr::run(args, platf::wlr_randr::kChangeTimeout);
 +            if (res.exit_code != 0) {
++              BOOST_LOG(warning) << "display layout: wlr-randr apply failed (" << res.exit_code << "): " << res.output;
 +              apply_error = res.output.empty() ? "Failed to apply layout via wlr-randr" : res.output;
 +            }
 +            else {
@@ -492,11 +517,38 @@ index 542970a..02d3982 100644
 +      }
 +
 +      const std::string vdd_connector = display_device::vdd_utils::live_virtual_display_connector();
-+      const auto state = platf::wlr_randr::query();
++      auto state = platf::wlr_randr::query();
++      nlohmann::json warnings = nlohmann::json::array();
++      if (applied && !requested_outputs.empty()) {
++        auto matches_requested = [&](const platf::wlr_randr::state_t &st) {
++          for (const auto &req_out : requested_outputs) {
++            const auto it = std::find_if(st.heads.begin(), st.heads.end(), [&](const auto &h) { return h.name == req_out.name; });
++            if (it == st.heads.end()) continue;
++            if (req_out.has_scale && std::abs(it->scale - req_out.scale) > 0.02) return false;
++            if (req_out.has_transform && it->transform != req_out.transform) return false;
++          }
++          return true;
++        };
++        for (int attempt = 0; attempt < 3 && !matches_requested(state); ++attempt) {
++          std::this_thread::sleep_for(std::chrono::milliseconds(150));
++          state = platf::wlr_randr::query();
++        }
++        for (const auto &req_out : requested_outputs) {
++          const auto it = std::find_if(state.heads.begin(), state.heads.end(), [&](const auto &h) { return h.name == req_out.name; });
++          if (it == state.heads.end()) continue;
++          if (req_out.has_scale && std::abs(it->scale - req_out.scale) > 0.02) {
++            warnings.push_back(req_out.name + " 的缩放请求为 " + format_scale_arg(req_out.scale) + "x，但合成器当前仍回报 " + format_scale_arg(it->scale) + "x");
++          }
++          if (req_out.has_transform && it->transform != req_out.transform) {
++            warnings.push_back(req_out.name + " 的方向请求为 " + req_out.transform + "，但合成器当前仍回报 " + it->transform);
++          }
++        }
++      }
 +      nlohmann::json out {
 +        { "status", apply_error.empty() },
 +        { "applied", applied },
 +        { "saved", saved },
++        { "warnings", warnings },
 +        { "vdd_connector", vdd_connector },
 +        { "outputs", serialize_wlr_outputs(state, vdd_connector) },
 +        { "saved_vdd_position", load_saved_vdd_position() },
@@ -511,7 +563,7 @@ index 542970a..02d3982 100644
    }  // namespace
  
    void
-@@ -743,6 +1204,10 @@ namespace confighttp::diagnostics {
+@@ -743,6 +1256,10 @@ namespace confighttp::diagnostics {
      // Virtual display status is cross-platform (the Linux backend reports
      // its own readiness); the Vulkan HDR bridge stays Windows-only.
      server.resource["^/api/vdd/status$"]["GET"] = getVddStatus;

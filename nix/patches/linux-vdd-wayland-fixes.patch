@@ -1,5 +1,5 @@
 diff --git a/src/confighttp/diagnostics.cpp b/src/confighttp/diagnostics.cpp
-index 02d3982..cb1e96e 100644
+index f77de34..b084fd3 100644
 --- a/src/confighttp/diagnostics.cpp
 +++ b/src/confighttp/diagnostics.cpp
 @@ -45,6 +45,7 @@
@@ -55,7 +55,7 @@ index 2e658d2..2773905 100644
      if (explicit_vdd) {
        intent.target = display_intent_t::target_e::vdd;
 diff --git a/src/display_device/vdd_utils.cpp b/src/display_device/vdd_utils.cpp
-index f3f7193..7c05870 100644
+index f3f7193..3a96077 100644
 --- a/src/display_device/vdd_utils.cpp
 +++ b/src/display_device/vdd_utils.cpp
 @@ -1032,6 +1032,7 @@ namespace display_device {
@@ -386,6 +386,15 @@ index f3f7193..7c05870 100644
          }
          if (crtc_assigned) {
            enable_output_via_compositor(connector);
+@@ -3386,7 +3479,7 @@ namespace display_device::vdd_utils {
+                     BOOST_LOG(info) << "vdd: applied saved virtual display layout ("sv << pos_args << ')';
+                   }
+                   else {
+-                    BOOST_LOG(debug) << "vdd: could not apply saved layout via wlr-randr: "sv << pos_res.output;
++                    BOOST_LOG(warning) << "vdd: could not apply saved layout via wlr-randr ("sv << pos_args << "): "sv << pos_res.output;
+                   }
+                 }
+               }
 diff --git a/src/display_device/vdd_utils.h b/src/display_device/vdd_utils.h
 index e4645d1..7e0302e 100644
 --- a/src/display_device/vdd_utils.h
