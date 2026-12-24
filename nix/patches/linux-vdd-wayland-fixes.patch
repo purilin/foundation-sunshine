@@ -1,0 +1,228 @@
+diff --git a/src/confighttp/diagnostics.cpp b/src/confighttp/diagnostics.cpp
+index 02d3982..645aec8 100644
+--- a/src/confighttp/diagnostics.cpp
++++ b/src/confighttp/diagnostics.cpp
+@@ -45,6 +45,7 @@
+ #include <chrono>
+ #include <filesystem>
+ #include <fstream>
++#include <thread>
+ #ifdef _WIN32
+   #include "src/platform/windows/mic_write.h"
+   #include "src/platform/windows/misc.h"
+@@ -293,8 +294,13 @@ namespace confighttp::diagnostics {
+       std::string why;
+       for (const auto &[key, value] : request->parse_query_string())
+         if (key == "reason") why = value;
+-      // We may not return from this call
+-      platf::restart(why);
++      // Acknowledge the HTTP request before tearing down the server so the
++      // WebUI does not see a dropped connection as a failed restart.
++      response->write(web::StatusCode::ok, "{\"status\":true}");
++      std::thread([why = std::move(why)]() {
++        std::this_thread::sleep_for(std::chrono::milliseconds(150));
++        platf::restart(why);
++      }).detach();
+     }
+ 
+     void
+diff --git a/src/display_device/parsed_config.cpp b/src/display_device/parsed_config.cpp
+index 2e658d2..3ef2bff 100644
+--- a/src/display_device/parsed_config.cpp
++++ b/src/display_device/parsed_config.cpp
+@@ -399,7 +399,7 @@ namespace display_device {
+     // The fork client marks its "virtual display" option with a fixed
+     // placeholder id; treat it (and the ZakoVDD friendly name) as an
+     // explicit VDD request on Linux too.
+-    explicit_vdd = explicit_vdd || intent.device_id == ZAKO_DEVICE_ID || intent.device_id == ZAKO_NAME;
++    explicit_vdd = explicit_vdd || intent.device_id == VDD_NAME || intent.device_id == ZAKO_DEVICE_ID || intent.device_id == ZAKO_NAME;
+ #endif
+     if (explicit_vdd) {
+       intent.target = display_intent_t::target_e::vdd;
+diff --git a/src/display_device/vdd_utils.cpp b/src/display_device/vdd_utils.cpp
+index f3f7193..8677ae3 100644
+--- a/src/display_device/vdd_utils.cpp
++++ b/src/display_device/vdd_utils.cpp
+@@ -1674,34 +1674,60 @@ namespace display_device::vdd_utils {
+      */
+     compositor_probe_e
+     probe_compositor_connector(const std::string &connector) {
+-      if (!platf::kscreen::session_supports_kscreen() || !platf::kscreen::probe_allowed(true)) {
+-        return compositor_probe_e::unavailable;
+-      }
++      if (platf::kscreen::session_supports_kscreen()) {
++        if (!platf::kscreen::probe_allowed(true)) {
++          return compositor_probe_e::unavailable;
++        }
+ 
+-      const auto result = platf::kscreen::run("-o", platf::kscreen::kProbeTimeout);
+-      if (result.exit_code != 0) {
+-        platf::kscreen::note_unavailable(result.exit_code < 0 ? "kscreen-doctor did not respond" : "kscreen-doctor failed");
+-        return compositor_probe_e::unavailable;
++        const auto result = platf::kscreen::run("-o", platf::kscreen::kProbeTimeout);
++        if (result.exit_code != 0) {
++          platf::kscreen::note_unavailable(result.exit_code < 0 ? "kscreen-doctor did not respond" : "kscreen-doctor failed");
++          return compositor_probe_e::unavailable;
++        }
++        platf::kscreen::note_available();
++
++        // Stripped lines look like "Output: 1 DP-2 <uuid>"; match the name field,
++        // not a substring — a connector-name substring could turn up inside the
++        // uuid of an unrelated output.
++        std::istringstream stream { result.output };
++        std::string line;
++        while (std::getline(stream, line)) {
++          if (line.rfind("Output:", 0) != 0) {
++            continue;
++          }
++          std::istringstream fields { line };
++          std::string tag, index, name;
++          fields >> tag >> index >> name;
++          if (name == connector) {
++            return compositor_probe_e::seen;
++          }
++        }
++        return compositor_probe_e::absent;
+       }
+-      platf::kscreen::note_available();
+ 
+-      // Stripped lines look like "Output: 1 DP-2 <uuid>"; match the name field,
+-      // not a substring — a connector-name substring could turn up inside the
+-      // uuid of an unrelated output.
+-      std::istringstream stream { result.output };
+-      std::string line;
+-      while (std::getline(stream, line)) {
+-        if (line.rfind("Output:", 0) != 0) {
+-          continue;
++      if (platf::compositor_output::tool_available("wlr-randr")) {
++        const auto result = run_logged("wlr-randr", std::chrono::milliseconds { 2000 });
++        if (result.exit_code != 0) {
++          return compositor_probe_e::unavailable;
+         }
+-        std::istringstream fields { line };
+-        std::string tag, index, name;
+-        fields >> tag >> index >> name;
+-        if (name == connector) {
+-          return compositor_probe_e::seen;
++
++        std::istringstream stream { result.output };
++        std::string line;
++        while (std::getline(stream, line)) {
++          if (line.empty() || line[0] == ' ' || line[0] == '\t') {
++            continue;
++          }
++          std::istringstream fields { line };
++          std::string name;
++          fields >> name;
++          if (name == connector) {
++            return compositor_probe_e::seen;
++          }
+         }
++        return compositor_probe_e::absent;
+       }
+-      return compositor_probe_e::absent;
++
++      return compositor_probe_e::unavailable;
+     }
+ 
+     /**
+@@ -1734,7 +1760,7 @@ namespace display_device::vdd_utils {
+      */
+     compositor_wait_t
+     wait_for_compositor_output(const std::string &connector, const std::string &card, std::chrono::milliseconds timeout) {
+-      if (!platf::kscreen::session_supports_kscreen()) {
++      if (!platf::kscreen::session_supports_kscreen() && !platf::compositor_output::tool_available("wlr-randr")) {
+         return {};
+       }
+ 
+@@ -2737,7 +2763,7 @@ namespace display_device::vdd_utils {
+     // not be raced with a master steal. The observable compositor gets woken
+     // explicitly, because it ignores the connector-level event the cycle
+     // emits (see notify_compositor).
+-    const bool compositor_observable = platf::kscreen::session_supports_kscreen();
++    const bool compositor_observable = platf::kscreen::session_supports_kscreen() || platf::compositor_output::tool_available("wlr-randr");
+     const auto compositor_wait = wait_for_compositor_output(
+       connector, card, compositor_observable ? kCompositorSurfaceBudget : std::chrono::milliseconds { 2500 });
+     bool compositor_live = compositor_wait.seen;
+@@ -3124,7 +3150,7 @@ namespace display_device::vdd_utils {
+     // compositor mid-activation fails its atomic commit and it drops the output
+     // for good. Compositor first; the steal only exists for compositors that
+     // cannot be observed at all.
+-    const bool compositor_observable = platf::kscreen::session_supports_kscreen();
++    const bool compositor_observable = platf::kscreen::session_supports_kscreen() || platf::compositor_output::tool_available("wlr-randr");
+     // Re-notification and the generous budget both live inside the wait: a
+     // status-forced connector takes seconds to surface while the compositor
+     // re-enumerates, and a single lost or coalesced card event used to cost the
+@@ -3156,6 +3182,7 @@ namespace display_device::vdd_utils {
+           wait_for_status(status_path, "disconnected", 10, std::chrono::milliseconds { 200 });
+           write_text_file(status_path, "on");
+           wait_for_status(status_path, "connected", 10, std::chrono::milliseconds { 300 });
++          notify_compositor(card);
+           const auto retry_wait = wait_for_compositor_output(connector, card, std::chrono::milliseconds { 2500 });
+           compositor_wait.seen = retry_wait.seen;
+         }
+diff --git a/src/platform/linux/display_device.cpp b/src/platform/linux/display_device.cpp
+index 58a8ec8..53bc334 100644
+--- a/src/platform/linux/display_device.cpp
++++ b/src/platform/linux/display_device.cpp
+@@ -1471,7 +1471,7 @@ namespace display_device {
+     // acceptance instead of demanding an exact rate.
+     constexpr double k_refresh_tolerance_hz = 1.0;
+     // What "the requested mode, no substitution" means for the strict retry.
+-    constexpr double k_exact_refresh_tolerance_hz = 0.001;
++    constexpr double k_exact_refresh_tolerance_hz = 0.05;
+ 
+     const auto refresh_hz_of = [](const refresh_rate_t &rate) {
+       return rate.denominator == 0 ? 0.0 : static_cast<double>(rate.numerator) / static_cast<double>(rate.denominator);
+diff --git a/src/platform/linux/misc.cpp b/src/platform/linux/misc.cpp
+index 7198a20..699c4eb 100644
+--- a/src/platform/linux/misc.cpp
++++ b/src/platform/linux/misc.cpp
+@@ -407,25 +407,30 @@ namespace platf {
+   void
+   restart_on_exit() {
+     char executable[PATH_MAX];
+-    ssize_t len = readlink("/proc/self/exe", executable, PATH_MAX - 1);
+-    if (len == -1) {
+-      BOOST_LOG(fatal) << "readlink() failed: "sv << errno;
+-      return;
++    char **argv = lifetime::get_argv();
++    const char *launcher = (argv && argv[0]) ? argv[0] : nullptr;
++    if (launcher && launcher[0] == '/' && access(launcher, X_OK) == 0) {
++      // Prefer the absolute launcher path (e.g. NixOS security.wrappers
++      // /run/wrappers/bin/foundation-sunshine) so file capabilities and
++      // package upgrades survive an in-place restart.
++      std::snprintf(executable, sizeof(executable), "%s", launcher);
+     }
+-    executable[len] = '\0';
+-
+-    // A package upgrade replaces the versioned binary file we were started
+-    // from; exec the stable launcher path (argv[0]) instead so a restart
+-    // picks up the new build rather than failing on the deleted inode.
+-    if (access(executable, X_OK) != 0) {
+-      char **argv = lifetime::get_argv();
+-      const char *fallback = (argv && argv[0]) ? argv[0] : nullptr;
+-      if (!fallback || std::strchr(fallback, '/') == nullptr || access(fallback, X_OK) != 0) {
+-        BOOST_LOG(fatal) << "Cannot restart: executable ["sv << executable << "] is gone and no usable fallback path"sv;
+-        _exit(EXIT_FAILURE);
++    else {
++      ssize_t len = readlink("/proc/self/exe", executable, PATH_MAX - 1);
++      if (len == -1) {
++        BOOST_LOG(fatal) << "readlink() failed: "sv << errno;
++        return;
++      }
++      executable[len] = '\0';
++
++      if (access(executable, X_OK) != 0) {
++        if (!launcher || std::strchr(launcher, '/') == nullptr || access(launcher, X_OK) != 0) {
++          BOOST_LOG(fatal) << "Cannot restart: executable ["sv << executable << "] is gone and no usable fallback path"sv;
++          _exit(EXIT_FAILURE);
++        }
++        BOOST_LOG(warning) << "Executable ["sv << executable << "] was replaced by an upgrade; restarting via ["sv << launcher << "]"sv;
++        std::snprintf(executable, sizeof(executable), "%s", launcher);
+       }
+-      BOOST_LOG(warning) << "Executable ["sv << executable << "] was replaced by an upgrade; restarting via ["sv << fallback << "]"sv;
+-      std::snprintf(executable, sizeof(executable), "%s", fallback);
+     }
+ 
+     // ASIO doesn't use O_CLOEXEC, so we have to close all fds ourselves

@@ -130,6 +130,7 @@ let
       ./patches/linux-web-dir-env.patch
       ./patches/linux-display-layout-api.patch
       ./patches/linux-backend-fixes.patch
+      ./patches/linux-vdd-wayland-fixes.patch
     ];
 
     postPatch = ''
