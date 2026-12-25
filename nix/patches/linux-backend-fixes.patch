@@ -89,3 +89,155 @@ index 6f46126..7add901 100644
      caps |= platform_caps::pen_touch;
  
      // We support controller touchpad input only when emulating the PS5 controller
+diff --git a/src/platform/linux/publish.cpp b/src/platform/linux/publish.cpp
+index 9b7dbbc..e746bc0 100644
+--- a/src/platform/linux/publish.cpp
++++ b/src/platform/linux/publish.cpp
+@@ -3,6 +3,9 @@
+  * @brief Definitions for publishing services on Linux.
+  * @note Adapted from https://www.avahi.org/doxygen/html/client-publish-service_8c-example.html
+  */
++#include <atomic>
++#include <chrono>
++#include <mutex>
+ #include <thread>
+ 
+ #include "misc.h"
+@@ -289,6 +292,9 @@ namespace platf::publish {
+ 
+   poll_t poll;
+   client_t client;
++  std::mutex poll_mutex;
++  std::atomic<bool> stopping { false };
++  std::atomic<bool> reconnect_requested { false };
+ 
+   ptr_t<char> name;
+ 
+@@ -381,10 +387,19 @@ namespace platf::publish {
+       case avahi::CLIENT_S_RUNNING:
+         create_services(c);
+         break;
+-      case avahi::CLIENT_FAILURE:
+-        BOOST_LOG(error) << "Client failure: "sv << avahi::strerror(avahi::client_errno(c));
++      case avahi::CLIENT_FAILURE: {
++        const int err = avahi::client_errno(c);
++        if (err == avahi::ERR_DISCONNECTED) {
++          BOOST_LOG(warning) << "Avahi daemon disconnected; will reconnect automatically."sv;
++          group = nullptr;
++          reconnect_requested.store(true, std::memory_order_release);
++        }
++        else {
++          BOOST_LOG(error) << "Client failure: "sv << avahi::strerror(err);
++        }
+         avahi::simple_poll_quit(poll.get());
+         break;
++      }
+       case avahi::CLIENT_S_COLLISION:
+       case avahi::CLIENT_S_REGISTERING:
+         if (group)
+@@ -402,13 +417,22 @@ namespace platf::publish {
+         poll_thread { std::move(poll_thread) } {}
+ 
+     ~deinit_t() override {
+-      if (avahi::simple_poll_quit && poll) {
+-        avahi::simple_poll_quit(poll.get());
++      stopping.store(true, std::memory_order_release);
++      {
++        std::lock_guard<std::mutex> lock(poll_mutex);
++        if (avahi::simple_poll_quit && poll) {
++          avahi::simple_poll_quit(poll.get());
++        }
+       }
+ 
+       if (poll_thread.joinable()) {
+         poll_thread.join();
+       }
++
++      std::lock_guard<std::mutex> lock(poll_mutex);
++      group = nullptr;
++      client.reset();
++      poll.reset();
+     }
+   };
+ 
+@@ -418,7 +442,11 @@ namespace platf::publish {
+       return nullptr;
+     }
+ 
+-    int avhi_error;
++    stopping.store(false, std::memory_order_release);
++    reconnect_requested.store(false, std::memory_order_release);
++    group = nullptr;
++
++    int avhi_error = 0;
+ 
+     poll.reset(avahi::simple_poll_new());
+     if (!poll) {
+@@ -430,13 +458,65 @@ namespace platf::publish {
+     name.reset(avahi::strdup(instance_name.c_str()));
+ 
+     client.reset(
+-      avahi::client_new(avahi::simple_poll_get(poll.get()), avahi::ClientFlags(0), client_callback, nullptr, &avhi_error));
++      avahi::client_new(avahi::simple_poll_get(poll.get()), avahi::CLIENT_NO_FAIL, client_callback, nullptr, &avhi_error));
+ 
+     if (!client) {
+       BOOST_LOG(error) << "Failed to create client: "sv << avahi::strerror(avhi_error);
+       return nullptr;
+     }
+ 
+-    return std::make_unique<deinit_t>(std::thread { avahi::simple_poll_loop, poll.get() });
++    return std::make_unique<deinit_t>(std::thread { []() {
++      while (!stopping.load(std::memory_order_acquire)) {
++        avahi::SimplePoll *current_poll = nullptr;
++        {
++          std::lock_guard<std::mutex> lock(poll_mutex);
++          current_poll = poll.get();
++        }
++        if (!current_poll) {
++          break;
++        }
++
++        avahi::simple_poll_loop(current_poll);
++
++        if (stopping.load(std::memory_order_acquire) ||
++            !reconnect_requested.exchange(false, std::memory_order_acq_rel)) {
++          break;
++        }
++
++        {
++          std::lock_guard<std::mutex> lock(poll_mutex);
++          group = nullptr;
++          client.reset();
++          poll.reset();
++        }
++
++        while (!stopping.load(std::memory_order_acquire)) {
++          for (int i = 0; i < 20 && !stopping.load(std::memory_order_acquire); ++i) {
++            std::this_thread::sleep_for(std::chrono::milliseconds(100));
++          }
++          if (stopping.load(std::memory_order_acquire)) {
++            break;
++          }
++
++          int retry_err = 0;
++          std::lock_guard<std::mutex> lock(poll_mutex);
++          if (stopping.load(std::memory_order_acquire)) {
++            break;
++          }
++          poll.reset(avahi::simple_poll_new());
++          if (!poll) {
++            BOOST_LOG(error) << "Failed to recreate Avahi simple poll object."sv;
++            return;
++          }
++          client.reset(
++            avahi::client_new(avahi::simple_poll_get(poll.get()), avahi::CLIENT_NO_FAIL, client_callback, nullptr, &retry_err));
++          if (client) {
++            break;
++          }
++          BOOST_LOG(warning) << "Failed to recreate Avahi client ("sv << avahi::strerror(retry_err) << "), retrying..."sv;
++          poll.reset();
++        }
++      }
++    } });
+   }
+ }  // namespace platf::publish

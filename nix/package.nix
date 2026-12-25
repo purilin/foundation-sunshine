@@ -283,7 +283,9 @@ let
       # Avoid duplicate headless launcher entries in desktop menus; systemd auto-starts the service
       # and `foundation-sunshine-webui` provides the Chrome app-mode launcher + restart action.
       rm -f "$out/share/applications/sunshine.desktop" \
-            "$out/share/applications/sunshine_terminal.desktop"
+            "$out/share/applications/sunshine_terminal.desktop" \
+            "$out/lib/systemd/user/sunshine.service" \
+            "$out/share/systemd/user/sunshine.service"
     '';
 
     doInstallCheck = true;

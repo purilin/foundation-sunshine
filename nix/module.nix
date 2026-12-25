@@ -243,10 +243,6 @@ in
 
     systemd.user.services.foundation-sunshine = {
       description = "Foundation Sunshine self-hosted game stream host";
-      path = [
-        pkgs.wlr-randr
-        pkgs.xdg-utils
-      ] ++ cfg.extraPath;
       environment = lib.optionalAttrs (pkg ? ui) {
         SUNSHINE_WEB_DIR = "${pkg.ui}/build/assets/web/";
       };
@@ -263,6 +259,12 @@ in
         StartLimitBurst = 5;
       };
       serviceConfig = {
+        # Keep NixOS user/system profile directories on PATH alongside Sunshine's own
+        # tools (wlr-randr, xdg-utils, setsid/util-linux, coreutils) so launched apps
+        # such as Steam, games, and prep-cmd scripts resolve normally.
+        Environment = [
+          "PATH=${lib.makeBinPath ([ pkgs.wlr-randr pkgs.xdg-utils pkgs.util-linux pkgs.coreutils ] ++ cfg.extraPath)}:%h/.nix-profile/bin:%h/.local/bin:/etc/profiles/per-user/%u/bin:/run/wrappers/bin:/run/current-system/sw/bin"
+        ];
         ExecStart = sunshineBin;
         Restart = "on-failure";
         RestartSec = "5s";

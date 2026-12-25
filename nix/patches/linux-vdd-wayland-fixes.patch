@@ -766,10 +766,24 @@ index 9e0b1cf..52befb0 100644
          }
  
 diff --git a/src/platform/linux/misc.cpp b/src/platform/linux/misc.cpp
-index 7198a20..d683df1 100644
+index 7198a20..a13c89f 100644
 --- a/src/platform/linux/misc.cpp
 +++ b/src/platform/linux/misc.cpp
-@@ -407,25 +407,36 @@ namespace platf {
+@@ -24,8 +24,13 @@
+ #include <fcntl.h>
+ #include <ifaddrs.h>
+ #include <netinet/udp.h>
++#include <cerrno>
+ #include <pwd.h>
++#include <sys/prctl.h>
+ #include <unistd.h>
++#ifdef SUNSHINE_BUILD_DRM
++  #include <sys/capability.h>
++#endif
+ 
+ // local includes
+ #include "away_mode.h"
+@@ -407,25 +412,36 @@ namespace platf {
    void
    restart_on_exit() {
      char executable[PATH_MAX];
@@ -822,7 +836,7 @@ index 7198a20..d683df1 100644
      }
  
      // ASIO doesn't use O_CLOEXEC, so we have to close all fds ourselves
-@@ -447,7 +458,7 @@ namespace platf {
+@@ -447,7 +463,7 @@ namespace platf {
    restart(std::string_view /* reason */) {
      // Gracefully clean up and restart ourselves instead of exiting
      atexit(restart_on_exit);
@@ -831,6 +845,33 @@ index 7198a20..d683df1 100644
    }
  
    int
+@@ -1069,6 +1085,26 @@ namespace platf {
+ 
+   std::unique_ptr<deinit_t>
+   init() {
++    // Drop ambient, inheritable, and initial effective capabilities while keeping
++    // CAP_PERMITTED intact so KMS/VDD RAII guards can elevate on demand without
++    // leaking privileges (or triggering AT_SECURE) into launched child processes.
++#ifdef PR_CAP_AMBIENT
++    if (prctl(PR_CAP_AMBIENT, PR_CAP_AMBIENT_CLEAR_ALL, 0, 0, 0) != 0 && errno != EINVAL) {
++      BOOST_LOG(warning) << "Failed to clear ambient capabilities: "sv << std::strerror(errno);
++    }
++#endif
++#ifdef SUNSHINE_BUILD_DRM
++    if (cap_t caps = cap_get_proc()) {
++      if (cap_clear_flag(caps, CAP_INHERITABLE) == 0 &&
++          cap_clear_flag(caps, CAP_EFFECTIVE) == 0) {
++        if (cap_set_proc(caps) != 0) {
++          BOOST_LOG(warning) << "Failed to drop initial effective/inheritable capabilities: "sv << std::strerror(errno);
++        }
++      }
++      cap_free(caps);
++    }
++#endif
++
+     // enable low latency mode for AMD
+     // https://gitlab.freedesktop.org/mesa/mesa/-/merge_requests/30039
+     set_env("AMD_DEBUG", "lowlatency");
 diff --git a/src/platform/linux/vdd_edid.cpp b/src/platform/linux/vdd_edid.cpp
 index dffb70a..d7c332e 100644
 --- a/src/platform/linux/vdd_edid.cpp
